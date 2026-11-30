@@ -42,8 +42,90 @@ function findDotacionSheetName(workbook) {
   return match || workbook.SheetNames[workbook.SheetNames.length - 1];
 }
 
+// Planta (como en el reporte de Dotación) a partir del título profesional de la hoja RRHH.
+function plantaDesdeTitulo(titulo) {
+  const t = normalizeText(titulo);
+  if (/DENTISTA|ODONTOLOG/.test(t)) return 'ODONTOLOGOS';
+  if (/MEDICO\(A\) CIRUJANO|^MEDICO/.test(t)) return 'MEDICOS';
+  if (/FARMACEUTIC/.test(t)) return 'FARMACEUTICOS';
+  return 'PROFESIONALES';
+}
+
+// "19.664" (número en Excel) -> "LEY 19.664", igual que en el reporte de Dotación.
+function leyDesdeCelda(valor) {
+  if (valor === null || valor === undefined || valor === '') return '';
+  if (typeof valor === 'number') return `LEY ${valor.toFixed(3)}`;
+  const t = String(valor).trim();
+  return /^\d+[.,]\d+$/.test(t) ? `LEY ${t.replace(',', '.')}` : t.toUpperCase();
+}
+
+// Hoja "RRHH" de la planilla de programación Minsal (una por establecimiento): el encabezado está
+// en la fila que contiene "RUT Programable" y solo trae a los profesionales a programar.
+function parseHojaRrhhProgramacion(workbook, sheetName) {
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: true, defval: null });
+  const hi = rows.findIndex((r) => (r || []).some((h) => normalizeText(h) === 'RUT PROGRAMABLE'));
+  const header = rows[hi];
+  const exacto = (nombre) => header.findIndex((h) => normalizeText(h) === normalizeText(nombre));
+  const col = {
+    deis: exacto('ID_DEIS'),
+    rut: exacto('RUT Programable'),
+    rutTit: exacto('RUT_TIT'),
+    dv: exacto('DV'),
+    dvTit: exacto('DV_TIT'),
+    nombre: exacto('Nombre'),
+    ley: exacto('LEY'),
+    correlativo: exacto('Correlativo Contrato'),
+    unidad: exacto('Unidad'),
+    titulo: findColumnIndex(header, ['Titulo Profesional']),
+    especialidad: findColumnIndex(header, ['Especialidad SIS']),
+    horasContrato: findColumnIndex(header, ['Hrs Semanales contratadas']),
+    horasEfectivas: findColumnIndex(header, ['Horas efectivas al centro']),
+    turno: findColumnIndex(header, ['Sistema de Turno']),
+  };
+  const faltan = ['rut', 'nombre', 'ley', 'titulo'].filter((k) => col[k] === -1);
+  if (faltan.length) throw new Error(`No se encontraron las columnas: ${faltan.join(', ')} en la hoja "${sheetName}".`);
+
+  const num = (v) => (v === null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+  const contracts = [];
+  const deis = new Set();
+  for (const row of rows.slice(hi + 1)) {
+    if (!row) continue;
+    const rutRaw = row[col.rut] ?? (col.rutTit !== -1 ? row[col.rutTit] : null);
+    const nombre = row[col.nombre];
+    if (!rutRaw || !nombre) continue; // filas con fórmulas vacías al final de la hoja
+    if (col.deis !== -1 && row[col.deis] != null) deis.add(Number(row[col.deis]));
+    const horasContrato = col.horasContrato !== -1 ? num(row[col.horasContrato]) : null;
+    const horasEfectivas = col.horasEfectivas !== -1 ? num(row[col.horasEfectivas]) : null;
+    const titulo = String(row[col.titulo] ?? '').trim();
+    contracts.push({
+      rut: normalizeRut(rutRaw),
+      dv: String((row[col.rut] != null ? row[col.dv] : row[col.dvTit]) ?? '').trim(),
+      correlativo: col.correlativo !== -1 && row[col.correlativo] != null ? String(row[col.correlativo]).trim() : null,
+      nombreFuncionario: String(nombre).trim(),
+      planta: plantaDesdeTitulo(titulo),
+      calidadJuridica: '',
+      ley: leyDesdeCelda(row[col.ley]),
+      // Horas a programar = horas efectivas al centro (un contrato puede tener 0 efectivas en este
+      // establecimiento); las contratadas quedan aparte.
+      numeroHoras: horasEfectivas ?? horasContrato,
+      horasContrato,
+      sistemaTurno: col.turno !== -1 && normalizeText(row[col.turno]) === 'SI',
+      unidadDescripcion: col.unidad !== -1 ? String(row[col.unidad] ?? '').trim() || null : null,
+      cargo: titulo || null,
+      funcionDescripcion: col.especialidad !== -1 ? String(row[col.especialidad] ?? '').trim() || null : null,
+      fechaInicioContrato: null,
+      fechaTerminoContrato: null,
+      transitorio: false,
+    });
+  }
+  return { sheetName, contracts, deis: [...deis] };
+}
+
 export function parseDotacionWorkbook(buffer) {
   const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+  // Planilla de programación Minsal: la dotación es su hoja "RRHH".
+  const hojaRrhh = workbook.SheetNames.find((n) => normalizeText(n) === 'RRHH');
+  if (hojaRrhh) return parseHojaRrhhProgramacion(workbook, hojaRrhh);
   const sheetName = findDotacionSheetName(workbook);
   const sheet = workbook.Sheets[sheetName];
   const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });

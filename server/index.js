@@ -22,7 +22,7 @@ import {
   writeAgendaGraph,
 } from './lib/agendas.js';
 import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js';
-import { construirResumenMinisterial, PLANTAS_PROFESIONALES, tokensNombre, coincideNombre } from './lib/resumenMinisterial.js';
+import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, tokensNombre, coincideNombre } from './lib/resumenMinisterial.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
 
@@ -823,6 +823,13 @@ app.post('/api/hr/import', hrUpload.single('file'), async (req, res) => {
     return;
   }
 
+  // Cada dispositivo tiene su propio archivo: la carga reemplaza solo las filas de ese dispositivo.
+  const dispositivo = req.query.dispositivo || req.body?.dispositivo;
+  if (!DISPOSITIVO_IDS.includes(dispositivo)) {
+    res.status(400).json({ error: `Indica el dispositivo (${DISPOSITIVO_IDS.join(', ')}).` });
+    return;
+  }
+
   let parsed;
   try {
     parsed = parseDotacionWorkbook(req.file.buffer);
@@ -830,15 +837,44 @@ app.post('/api/hr/import', hrUpload.single('file'), async (req, res) => {
     res.status(400).json({ error: `No se pudo leer el archivo: ${error.message}` });
     return;
   }
+  // Planilla Minsal: su ID_DEIS tiene que ser el del espacio donde se sube (evita cargar la del
+  // CESAM en el hospital, por ejemplo).
+  const deisEsperado = DISPOSITIVOS.find((d) => d.id === dispositivo).deis;
+  const otros = (parsed.deis || []).filter((d) => d !== deisEsperado);
+  if (otros.length) {
+    res.status(400).json({ error: `La planilla es del establecimiento ${otros.join(', ')}, pero este espacio corresponde al ${deisEsperado}.` });
+    return;
+  }
+  if (!parsed.contracts.length) {
+    res.status(400).json({ error: `La hoja "${parsed.sheetName}" no trae profesionales.` });
+    return;
+  }
+
+  // multer entrega el nombre en latin1; el navegador manda la fecha de modificación del archivo.
+  const archivo = Buffer.from(req.file.originalname || 'archivo.xlsx', 'latin1').toString('utf8');
+  const fechaArchivoMs = Number(req.query.modificado);
+  const carga = {
+    archivo,
+    fechaArchivo: Number.isFinite(fechaArchivoMs) && fechaArchivoMs > 0 ? new Date(fechaArchivoMs) : null,
+    hoja: parsed.sheetName,
+    filas: parsed.contracts.length,
+    profesionales: new Set(parsed.contracts.map((c) => c.rut)).size,
+    horas: Math.round(parsed.contracts.reduce((s, c) => s + (c.numeroHoras || 0), 0) * 10) / 10,
+    cargadoPor: req.authUser.name || null,
+    cargadoEn: new Date(),
+  };
 
   await prisma.$transaction(async (tx) => {
-    await tx.hrContract.deleteMany({});
+    await tx.hrContract.deleteMany({ where: { dispositivo } });
     if (parsed.contracts.length > 0) {
-      await tx.hrContract.createMany({ data: parsed.contracts });
+      await tx.hrContract.createMany({ data: parsed.contracts.map((c) => ({ ...c, dispositivo })) });
     }
+    await tx.hrCarga.upsert({ where: { dispositivo }, create: { dispositivo, ...carga }, update: carga });
   }, { timeout: 60000, maxWait: 20000 });
+  cacheContratos = { stamp: undefined, rows: [] };
 
   res.status(201).json({
+    dispositivo,
     hoja: parsed.sheetName,
     filasImportadas: parsed.contracts.length,
     importadoEn: new Date().toISOString(),
@@ -946,8 +982,12 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
 
   // Los directivos no pertenecen a un servicio: solo entran en el resumen completo (sin filtro).
   const directivos = !pedidos && req.authUser.role !== 'jefe_servicio' ? await prisma.hrDirectivo.findMany() : [];
-  const { buffer } = construirResumenMinisterial({ agendas, contratos, catalogo, directivos });
-  const sufijo = pedidos && pedidos.length === 1 ? `_${normalizeText(pedidos[0]).replace(/[^A-Z0-9]+/g, '_')}` : '';
+  // ?dispositivo=HOSPITAL|CESAM_CENTRO|CESAM_CIAS|ODONTOLOGIA: un archivo por dispositivo, cruzado
+  // con su propia Dotación (así se envía el formato ministerial). Vacío = todo junto.
+  const dispositivo = DISPOSITIVO_IDS.includes(req.query.dispositivo) ? req.query.dispositivo : null;
+  const { buffer } = construirResumenMinisterial({ agendas, contratos, catalogo, directivos, dispositivo });
+  const sufijo = (dispositivo ? `_${dispositivo}` : '')
+    + (pedidos && pedidos.length === 1 ? `_${normalizeText(pedidos[0]).replace(/[^A-Z0-9]+/g, '_')}` : '');
   const nombre = `Resumen_programacion_${periodo}${sufijo}.xlsx`;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
@@ -974,19 +1014,39 @@ app.delete('/api/hr/directivos/:rut', async (req, res) => {
   res.status(204).end();
 });
 
+// Última carga y N° de filas de cada uno de los 4 archivos de Dotación, más una "firma" que cambia
+// cuando se recarga cualquiera de ellos.
+async function cargasDotacion() {
+  const [raw, registros] = await Promise.all([
+    prisma.hrContract.groupBy({ by: ['dispositivo'], _max: { createdAt: true }, _count: { _all: true } }),
+    prisma.hrCarga.findMany(),
+  ]);
+  const cargas = DISPOSITIVOS.map((d) => {
+    const g = raw.find((x) => x.dispositivo === d.id);
+    const r = registros.find((x) => x.dispositivo === d.id);
+    return {
+      dispositivo: d.id, nombre: d.nombre, corto: d.corto, deis: d.deis,
+      fecha: g?._max.createdAt ?? null, filas: g?._count._all ?? 0,
+      // Detalle del archivo (solo cargas hechas desde que existe el registro).
+      archivo: r?.archivo ?? null, fechaArchivo: r?.fechaArchivo ?? null, hoja: r?.hoja ?? null,
+      profesionales: r?.profesionales ?? null, horas: r?.horas ?? null, cargadoPor: r?.cargadoPor ?? null,
+    };
+  });
+  return { cargas, stamp: cargas.map((c) => `${c.dispositivo}:${c.fecha?.getTime() ?? 0}:${c.filas}`).join('|') };
+}
+
 // Contratos de las plantas profesionales en memoria: la Dotación solo cambia al cargar una
-// planilla nueva (que reemplaza todo), así que se vuelve a leer solo si cambió la fecha de carga.
+// planilla nueva, así que se vuelve a leer solo si cambió la firma de las cargas.
 // Bajarlos cada vez tardaba entre 3 y 14 s contra Neon.
 let cacheContratos = { stamp: undefined, rows: [] };
-async function contratosProfesionales(stampImport) {
-  const stamp = stampImport ? new Date(stampImport).getTime() : null;
+async function contratosProfesionales(stamp) {
   if (cacheContratos.stamp === stamp) return cacheContratos.rows;
   const rows = await prisma.hrContract.findMany({
     where: { planta: { in: PLANTAS_PROFESIONALES } },
     select: {
       rut: true, dv: true, nombreFuncionario: true, planta: true, cargo: true, unidadDescripcion: true,
       funcionDescripcion: true, correlativo: true, ley: true, numeroHoras: true,
-      fechaInicioContrato: true, fechaTerminoContrato: true,
+      fechaInicioContrato: true, fechaTerminoContrato: true, dispositivo: true, sistemaTurno: true,
     },
   });
   cacheContratos = { stamp, rows };
@@ -1007,8 +1067,8 @@ app.get('/api/hr/summary', async (req, res) => {
 
   // Todo en paralelo. Las horas programadas se suman en la base (groupBy) en vez de bajar cada
   // bloque: con ~10 mil bloques eso tardaba ~20 s contra Neon.
-  const [lastImport, directivosRows, professionalsRaw, minutosPorProf] = await Promise.all([
-    prisma.hrContract.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+  const [{ cargas, stamp }, directivosRows, professionalsRaw, minutosPorProf] = await Promise.all([
+    cargasDotacion(),
     prisma.hrDirectivo.findMany(),
     prisma.agendaProfessional.findMany({
       where: { agenda: { planningPeriod: periodo } },
@@ -1020,7 +1080,7 @@ app.get('/api/hr/summary', async (req, res) => {
       _sum: { durationMinutes: true },
     }),
   ]);
-  const contracts = (await contratosProfesionales(lastImport?.createdAt)).filter((c) => plantas.includes(c.planta));
+  const contracts = (await contratosProfesionales(stamp)).filter((c) => plantas.includes(c.planta));
   const directivos = new Map(directivosRows.map((d) => [d.rut, d]));
 
   const now = new Date();
@@ -1032,16 +1092,18 @@ app.get('/api/hr/summary', async (req, res) => {
     if (!porRut.has(c.rut)) {
       porRut.set(c.rut, {
         rut: c.rut, dv: c.dv, nombre: c.nombreFuncionario, cargos: new Set(), unidades: new Set(),
-        plantas: new Set(), correlativos: new Set(), funciones: new Set(), horasContratadas: 0, tieneTurno: false,
+        plantas: new Set(), dispositivos: new Set(), correlativos: new Set(), funciones: new Set(), horasContratadas: 0, tieneTurno: false,
       });
     }
     const acc = porRut.get(c.rut);
     acc.plantas.add(c.planta);
+    acc.dispositivos.add(c.dispositivo || 'HOSPITAL');
     if (c.funcionDescripcion) acc.funciones.add(c.funcionDescripcion);
     if (c.cargo) acc.cargos.add(c.cargo);
     if (c.unidadDescripcion) acc.unidades.add(c.unidadDescripcion);
     if (c.correlativo) acc.correlativos.add(c.correlativo);
     // Ley 15.076 = turno (Art. 15): no es jornada programable en agenda.
+    if (c.sistemaTurno) acc.tieneTurno = true;
     if (c.ley === 'LEY 15.076') { acc.tieneTurno = true; continue; }
     acc.horasContratadas += c.numeroHoras || 0;
   }
@@ -1084,6 +1146,7 @@ app.get('/api/hr/summary', async (req, res) => {
       cargos: [...acc.cargos].sort(),
       unidades: [...acc.unidades].sort(),
       planta: [...acc.plantas].join(' / '),
+      dispositivos: DISPOSITIVO_IDS.filter((d) => acc.dispositivos.has(d)),
       correlativos: [...acc.correlativos].sort(),
       tieneTurno: acc.tieneTurno,
       horasContratadas: Math.round(acc.horasContratadas * 10) / 10,
@@ -1104,7 +1167,8 @@ app.get('/api/hr/summary', async (req, res) => {
   res.json({
     planta,
     periodo,
-    ultimaImportacion: lastImport?.createdAt ?? null,
+    ultimaImportacion: cargas.reduce((m, c) => (c.fecha && (!m || c.fecha > m) ? c.fecha : m), null),
+    cargas,
     total: resultado.length,
     items: resultado,
   });
@@ -2954,8 +3018,8 @@ if (fs.existsSync(distDir)) {
 app.listen(port, host, () => {
   console.log(`API listening on http://${host}:${port}`);
   // Precarga la Dotación en memoria para que la primera apertura de RRHH no espere esa descarga.
-  prisma.hrContract.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
-    .then((last) => contratosProfesionales(last?.createdAt))
+  cargasDotacion()
+    .then(({ stamp }) => contratosProfesionales(stamp))
     .catch((err) => console.warn('No se pudo precargar la Dotación:', err.message));
 });
 

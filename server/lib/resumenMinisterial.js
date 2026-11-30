@@ -74,38 +74,84 @@ export function hojaDeProfesion(tipo) {
 // sobre sus contratos de ley médica (19.664 / 15.076); el resto, sobre los demás.
 const esLeyMedica = (ley) => /19\.?664|15\.?076/.test(ley || '');
 
-// Código DEIS del establecimiento según el servicio de la fila: los dos CESAM tienen código
-// propio; el resto (especialidades, otros profesionales y cargos directivos) va al del hospital.
-const DEIS_HOSPITAL = 105100;
-export function codigoDeis(servicio) {
+// Dispositivos: cada uno tiene su propio archivo de Dotación y su propio resumen ministerial.
+// Odontología usa el DEIS del hospital, pero su dotación y su reporte van aparte.
+export const DISPOSITIVOS = [
+  { id: 'HOSPITAL', nombre: 'Hospital (especialidades y otros profesionales)', corto: 'Hospital', deis: 105100 },
+  { id: 'CESAM_CENTRO', nombre: 'CESAM Centro', corto: 'CESAM Centro', deis: 201323 },
+  { id: 'CESAM_CIAS', nombre: 'CESAM Las Compañías', corto: 'CESAM Las Compañías', deis: 201326 },
+  { id: 'ODONTOLOGIA', nombre: 'Odontología', corto: 'Odontología', deis: 105100 },
+];
+export const DISPOSITIVO_IDS = DISPOSITIVOS.map((d) => d.id);
+const DEIS_POR_DISPOSITIVO = Object.fromEntries(DISPOSITIVOS.map((d) => [d.id, d.deis]));
+
+// Dispositivo de una fila de agenda: los CESAM por su servicio; los odontólogos (de cualquier
+// servicio del hospital) van a Odontología; el resto, al hospital.
+export function dispositivoDeFila(servicio, hoja) {
   const t = normalizeText(servicio);
-  if (/CESAM/.test(t) && /CENTRO/.test(t)) return 201323;
-  if (/CESAM/.test(t) && /COMPANIAS/.test(t)) return 201326;
-  return DEIS_HOSPITAL;
+  if (/CESAM/.test(t) && /CENTRO/.test(t)) return 'CESAM_CENTRO';
+  if (/CESAM/.test(t) && /COMPANIAS/.test(t)) return 'CESAM_CIAS';
+  if (hoja === 'odontologos') return 'ODONTOLOGIA';
+  return 'HOSPITAL';
 }
 
-const COLUMNAS = [
-  { titulo: 'Código DEIS', ancho: 9 },
-  { titulo: 'RUTSDV', ancho: 11 },
-  { titulo: 'DV', ancho: 4 },
-  { titulo: 'Correlativo contrato', ancho: 11 },
-  { titulo: 'Nombre Profesional', ancho: 34 },
-  { titulo: 'Proceso', ancho: 14 },
-  { titulo: 'ID_Especialidad', ancho: 12 },
-  { titulo: 'Especialidad', ancho: 30 },
-  { titulo: 'Id_Actividad', ancho: 10 },
-  { titulo: 'Actividad', ancho: 48 },
-  { titulo: 'Horas asignadas', ancho: 10 },
-  { titulo: 'Rendimiento por Hora', ancho: 11 },
-  { titulo: 'Total Horas semanales del contrato', ancho: 11 },
-  { titulo: '% asignado del contrato', ancho: 10 },
-  { titulo: 'Total horas semanales contratadas RUN', ancho: 11 },
-  { titulo: 'Delta contrato vs programado', ancho: 11 },
-  { titulo: 'Producción 1 Sem', ancho: 12 },
-  { titulo: 'Producción 2 Sem', ancho: 12 },
-  { titulo: 'Requiere rendimiento', ancho: 10 },
-  { titulo: 'TIPO', ancho: 6 },
+// Encabezados tal como en las hojas "Programación Medica" / "Programación No Medica" de la planilla
+// Minsal (Id_Sirh = Id_Deis_RUT_Correlativo, igual que su fórmula). Odontólogos usa el de médicos.
+const COLUMNAS_MEDICOS = [
+  { key: 'idSirh', titulo: 'Id_Sirh', ancho: 18 },
+  { key: 'deis', titulo: 'Id_Deis', ancho: 9 },
+  { key: 'rut', titulo: 'RUTSDV', ancho: 11 },
+  { key: 'dv', titulo: 'DV', ancho: 4 },
+  { key: 'correlativo', titulo: 'Correlativo contrato', ancho: 11 },
+  { key: 'nombre', titulo: 'Nombre Profesional', ancho: 34 },
+  { key: 'proceso', titulo: 'Proceso', ancho: 14 },
+  { key: 'idEsp', titulo: 'ID_Especialidad', ancho: 12 },
+  { key: 'especialidad', titulo: 'Especialidad', ancho: 30 },
+  { key: 'idAct', titulo: 'Id_Actividad', ancho: 10 },
+  { key: 'actividad', titulo: 'Actividad', ancho: 48 },
+  { key: 'horas', titulo: 'Horas asignadas', ancho: 10 },
+  { key: 'rend', titulo: 'Rendimiento por Hora', ancho: 11 },
+  { key: 'horasContrato', titulo: 'Total Horas semanales del contrato', ancho: 11 },
+  { key: 'pct', titulo: '% asignado del contrato', ancho: 10 },
+  { key: 'horasRun', titulo: 'Total horas semanales contratadas RUN', ancho: 11 },
+  { key: 'delta', titulo: 'Delta contrato vs programado', ancho: 11 },
+  { key: 'vacio', titulo: 'Producción 1 Sem', ancho: 12 },
+  { key: 'vacio', titulo: 'Producción 2 Sem', ancho: 12 },
+  { key: 'vacio', titulo: 'M. General', ancho: 10 },
+  { key: 'requiereRend', titulo: 'Requiere rendimiento', ancho: 10 },
+  { key: 'tipoAct', titulo: 'TIPO', ancho: 6 },
 ];
+const COLUMNAS_NO_MEDICOS = [
+  { key: 'idSirh', titulo: 'Id_Sirh', ancho: 18 },
+  { key: 'deis', titulo: 'Id_Deis', ancho: 9 },
+  { key: 'rut', titulo: 'RUTSDV', ancho: 11 },
+  { key: 'dv', titulo: 'DV', ancho: 4 },
+  { key: 'correlativo', titulo: 'Correlativo Contrato', ancho: 11 },
+  { key: 'nombre', titulo: 'Nombre Profesional', ancho: 34 },
+  { key: 'proceso', titulo: 'Proceso', ancho: 14 },
+  { key: 'idProf', titulo: 'Id_Profesión', ancho: 10 },
+  { key: 'profesion', titulo: 'Profesión', ancho: 26 },
+  { key: 'idAct', titulo: 'Id_Actividad', ancho: 10 },
+  { key: 'actividad', titulo: 'Actividad', ancho: 48 },
+  { key: 'horas', titulo: 'Horas asignadas', ancho: 10 },
+  { key: 'rend', titulo: 'Rendimiento por Hora', ancho: 11 },
+  { key: 'horasContrato', titulo: 'Total Horas semanales al contrato', ancho: 11 },
+  { key: 'pct', titulo: '% asignado del contrato', ancho: 10 },
+  { key: 'horasRun', titulo: 'Total horas semanales contratadas RUN', ancho: 11 },
+  { key: 'delta', titulo: 'Delta contrato vs programado', ancho: 11 },
+  { key: 'vacio', titulo: '1 Sem', ancho: 10 },
+  { key: 'vacio', titulo: '2 Sem', ancho: 10 },
+  { key: 'requiereRend', titulo: 'Requiere rendimiento', ancho: 10 },
+  { key: 'tipoAct', titulo: 'Tipo', ancho: 6 },
+];
+const columnasDeHoja = (hoja) => (hoja === 'no_medicos' ? COLUMNAS_NO_MEDICOS : COLUMNAS_MEDICOS);
+
+// Id_Profesión de la tabla "Busc" de la planilla Minsal (mismos nombres que el catálogo).
+const ID_PROFESION = new Map(Object.entries({
+  'Enfermero(a)': 2, 'Matrón(a)': 3, 'Nutricionista': 4, 'Kinesiólogo(a)': 5, 'Fonoaudiólogo(a)': 6,
+  'Psicólogo(a) Clínica': 7, 'Terapeuta Ocupacional': 8, 'Asistente Social': 9, 'Tecnólogo(a) Médico(a)': 10,
+  'Químico(a)-Farmacéutico(a)': 11, 'Bioquímico(a)': 12, 'Psicopedagogo(a)': 13,
+}).map(([k, v]) => [normalizeText(k), v]));
 
 // Plantas de Dotación que corresponden a profesionales (las que deben programarse).
 export const PLANTAS_PROFESIONALES = ['MEDICOS', 'ODONTOLOGOS', 'FARMACEUTICOS', 'PROFESIONALES'];
@@ -132,9 +178,11 @@ const r2 = (v) => Math.round(v * 100) / 100;
  * @param catalogo  CatalogActivity[] — para TIPO / requiere rendimiento de bloques sin vínculo
  * @param fechaCorte fecha contra la que se evalúa la vigencia de los contratos
  */
-export function construirResumenMinisterial({ agendas, contratos, catalogo, directivos = [], fechaCorte = new Date() }) {
+export function construirResumenMinisterial({ agendas, contratos: contratosTodos, catalogo, directivos = [], dispositivo = null, fechaCorte = new Date() }) {
   const codigos = cargarCodigos();
   const directivosIncluidos = [];
+  // Con dispositivo: solo sus filas de agenda, cruzadas solo con su propio archivo de Dotación.
+  const contratos = dispositivo ? contratosTodos.filter((c) => (c.dispositivo || 'HOSPITAL') === dispositivo) : contratosTodos;
   const vigente = (c) => (!c.fechaInicioContrato || c.fechaInicioContrato <= fechaCorte)
     && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= fechaCorte);
   // Lineamiento: se programa a todos los profesionales y solo a ellos. Técnicos, administrativos,
@@ -164,6 +212,8 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
         continue;
       }
       const hoja = hojaDeProfesion(prof.type);
+      const dispFila = dispositivoDeFila(agenda.serviceName, hoja);
+      if (dispositivo && dispFila !== dispositivo) continue;
       const persona = prof.rut ? `rut:${prof.rut}` : `nom:${normalizeText(prof.name)}`;
       const cat = b.catalogActivity;
       const especialidad = cat?.specialty && cat.specialty !== 'No Aplica'
@@ -176,7 +226,7 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
           || catalogoPorClave.get(`${b.process}|${prof.type}|${especialidad}|${normalizeText(b.activity)}`)
           || catalogoPorClave.get(`${b.process}|${prof.type}|No Aplica|${normalizeText(b.activity)}`);
         filas.set(clave, {
-          hoja, persona, servicio: agenda.serviceName, rut: prof.rut || '', nombre: prof.name, tipo: prof.type,
+          hoja, persona, servicio: agenda.serviceName, dispositivo: dispFila, rut: prof.rut || '', nombre: prof.name, tipo: prof.type,
           proceso: b.process || '', especialidad, actividad: cat?.activity || b.activity,
           minutos: 0, minRend: 0, sumaRend: 0,
           requiereRend: catRef ? (catRef.rawPerformanceFlag || (catRef.hasPerformance ? 'R' : 'NR')) : (b.hasPerformance ? 'R' : 'NR'),
@@ -201,6 +251,9 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
     const propias = [...filas.values()].filter((f) => f.persona === persona);
     const planta = normalizeText(todos[0].planta);
     const hoja = propias[0]?.hoja || (planta === 'MEDICOS' ? 'medicos' : planta === 'ODONTOLOGOS' ? 'odontologos' : 'no_medicos');
+    // El dispositivo del directivo es el del archivo de Dotación donde está su contrato.
+    const dispDir = todos[0].dispositivo || 'HOSPITAL';
+    if (dispositivo && dispDir !== dispositivo) continue;
     const deHoja = todos.filter((c) => (hoja === 'medicos' ? esLeyMedica(c.ley) : !esLeyMedica(c.ley)));
     // Ley 15.076 es turno, no jornada: no se convierte en horas de gestión.
     const horasContrato = (deHoja.length ? deHoja : todos)
@@ -210,7 +263,7 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
     const gestion = horasContrato - programado;
     if (gestion <= 0) continue;
     filas.set(`${hoja}|${persona}|DIRECTIVO`, {
-      hoja, persona, servicio: `Cargo directivo: ${d.cargo}`, rut: d.rut, nombre: todos[0].nombreFuncionario,
+      hoja, persona, servicio: `Cargo directivo: ${d.cargo}`, dispositivo: dispDir, rut: d.rut, nombre: todos[0].nombreFuncionario,
       tipo: propias[0]?.tipo || todos[0].cargo || '', proceso: 'Ambulatorio', especialidad: 'No Aplica',
       actividad: ACTIVIDAD_GESTION, minutos: Math.round(gestion * 60), minRend: 0, sumaRend: 0,
       requiereRend: 'NR', tipoAct: 'NC',
@@ -227,7 +280,7 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
 
   // 3. Armar filas de cada hoja.
   const porHoja = Object.fromEntries(HOJAS.map((h) => [h.id, []]));
-  const avisos = { sinRut: new Set(), sinContrato: new Set(), variosContratos: new Set(), sinCodigoEsp: new Set(), sinCodigoAct: new Set() };
+  const avisos = { sinRut: new Set(), sinContrato: new Set(), variosContratos: new Set(), sinCodigoEsp: new Set(), sinCodigoAct: new Set(), sinCodigoProf: new Set() };
   const ordenadas = [...filas.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')
     || a.proceso.localeCompare(b.proceso) || a.actividad.localeCompare(b.actividad, 'es'));
   for (const f of ordenadas) {
@@ -248,42 +301,50 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
     if (idEsp === '' && f.especialidad !== 'No Aplica') avisos.sinCodigoEsp.add(f.especialidad);
     if (idAct === '') avisos.sinCodigoAct.add(`${f.actividad} (${f.hoja === 'no_medicos' ? f.tipo : 'médico'})`);
     const programado = programadoPersona.get(`${f.hoja}|${f.persona}`) || 0;
-    porHoja[f.hoja].push([
-      codigoDeis(f.servicio),
-      f.rut ? Number(f.rut) : '',
+    const deis = DEIS_POR_DISPOSITIVO[f.dispositivo] ?? DEIS_POR_DISPOSITIVO.HOSPITAL;
+    const idProf = ID_PROFESION.get(normalizeText(f.tipo)) ?? '';
+    if (f.hoja === 'no_medicos' && idProf === '') avisos.sinCodigoProf.add(f.tipo || '(sin profesión)');
+    const valores = {
+      idSirh: `${deis}_${f.rut || ''}_${correlativo}`,
+      deis,
+      rut: f.rut ? Number(f.rut) : '',
       dv,
       correlativo,
       // Como en la planilla ministerial: el nombre sale de RRHH; si el RUN no cruza se avisa (con el
       // nombre de la agenda entre paréntesis para poder identificarlo).
-      encontrado ? (todos[0].nombreFuncionario || f.nombre) : `RUN No encontrado en RRHH (${f.nombre})`,
-      f.proceso,
+      nombre: encontrado ? (todos[0].nombreFuncionario || f.nombre) : `RUN No encontrado en RRHH (${f.nombre})`,
+      proceso: f.proceso,
       idEsp,
-      f.especialidad,
+      especialidad: f.especialidad,
+      idProf,
+      profesion: f.tipo,
       idAct,
-      actividadOficial,
+      actividad: actividadOficial,
       horas,
-      f.minRend ? r2(f.sumaRend / f.minRend) : '',
-      encontrado ? r1(horasContrato) : 0,
-      encontrado && horasContrato ? horas / horasContrato : 0,
-      encontrado ? r1(horasRun) : 0,
-      encontrado ? r1(horasContrato - programado) : 0,
-      '',
-      '',
-      f.requiereRend,
-      f.tipoAct,
-    ]);
+      rend: f.minRend ? r2(f.sumaRend / f.minRend) : '',
+      horasContrato: encontrado ? r1(horasContrato) : 0,
+      pct: encontrado && horasContrato ? horas / horasContrato : 0,
+      horasRun: encontrado ? r1(horasRun) : 0,
+      delta: encontrado ? r1(horasContrato - programado) : 0,
+      vacio: '',
+      requiereRend: f.requiereRend,
+      tipoAct: f.tipoAct,
+    };
+    porHoja[f.hoja].push(columnasDeHoja(f.hoja).map((c) => valores[c.key]));
   }
 
   // 4. Libro Excel.
   const wb = XLSX.utils.book_new();
   for (const h of HOJAS) {
+    const COLUMNAS = columnasDeHoja(h.id);
+    const colPct = COLUMNAS.findIndex((c) => c.key === 'pct');
     const ws = XLSX.utils.aoa_to_sheet([COLUMNAS.map((c) => c.titulo), ...porHoja[h.id]]);
     ws['!cols'] = COLUMNAS.map((c) => ({ wch: c.ancho }));
     ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(porHoja[h.id].length, 1), c: COLUMNAS.length - 1 } }) };
     ws['!freeze'] = { xSplit: 0, ySplit: 1 };
     // % asignado del contrato con formato porcentaje.
     for (let r = 1; r <= porHoja[h.id].length; r += 1) {
-      const cell = ws[XLSX.utils.encode_cell({ r, c: COLUMNAS.findIndex((c) => c.titulo === '% asignado del contrato') })];
+      const cell = ws[XLSX.utils.encode_cell({ r, c: colPct })];
       if (cell && typeof cell.v === 'number') cell.z = '0%';
     }
     XLSX.utils.book_append_sheet(wb, ws, h.nombre);
@@ -299,11 +360,14 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
     ['Con más de un contrato vigente (correlativos separados por " / ")', lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
     ['Actividades sin Id_Actividad ministerial', lista(avisos.sinCodigoAct).join('; ') || '—'],
+    ['Profesiones sin Id_Profesión ministerial', lista(avisos.sinCodigoProf).join('; ') || '—'],
     [],
     ['Notas'],
     ['Horas asignadas = horas semanales de jornada programadas (no incluye turnos).'],
-    ['Producción 1 Sem / 2 Sem se dejan vacías: las calcula la planilla ministerial.'],
-    ['Contratos vigentes a la fecha de exportación según la última Dotación cargada.'],
+    ['Producción 1 Sem / 2 Sem (y M. General) se dejan vacías: las calcula la planilla ministerial.'],
+    [dispositivo
+      ? `Dispositivo: ${DISPOSITIVOS.find((d) => d.id === dispositivo)?.nombre} — contratos vigentes a la fecha de exportación según su propio archivo de Dotación.`
+      : 'Contratos vigentes a la fecha de exportación según los archivos de Dotación cargados (todos los dispositivos).'],
     [`Se consideran profesionales las plantas ${PLANTAS_PROFESIONALES.join(', ')}; el resto de la Dotación queda fuera del análisis.`],
   ];
   const wsAv = XLSX.utils.aoa_to_sheet(filasAviso);

@@ -335,6 +335,20 @@ model HrDirectivo {
   updatedAt DateTime @updatedAt
 }
 
+// Última carga de cada archivo de Dotación (uno por dispositivo), para validar en pantalla que lo
+// cargado corresponde al archivo más reciente: nombre, fecha de modificación del archivo y totales.
+model HrCarga {
+  dispositivo    String    @id
+  archivo        String
+  fechaArchivo   DateTime?
+  hoja           String?
+  filas          Int
+  profesionales  Int
+  horas          Float
+  cargadoPor     String?
+  cargadoEn      DateTime  @default(now())
+}
+
 model HrContract {
   id                   String    @id @default(cuid())
   rut                  String
@@ -352,9 +366,18 @@ model HrContract {
   fechaInicioContrato  DateTime?
   fechaTerminoContrato DateTime?
   transitorio          Boolean   @default(false)
+  // Solo desde la hoja RRHH de la planilla de programación Minsal: horas contratadas (numeroHoras
+  // guarda las horas efectivas al centro) y "Sistema de Turno = Si".
+  horasContrato        Float?
+  sistemaTurno         Boolean   @default(false)
+  // Archivo de Dotación del que viene: HOSPITAL | CESAM_CENTRO | CESAM_CIAS | ODONTOLOGIA. Cada uno
+  // se carga por separado (reemplaza solo sus filas) porque el formato ministerial se envía por
+  // dispositivo.
+  dispositivo          String    @default("HOSPITAL")
   createdAt            DateTime  @default(now())
 
   @@index([rut])
+  @@index([dispositivo])
 }
 
 // Snapshot de la planificación semanal de pabellón (plantilla, no fechas reales — igual que la

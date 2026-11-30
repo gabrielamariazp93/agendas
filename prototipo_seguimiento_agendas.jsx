@@ -5820,11 +5820,13 @@ function ResumenDashboardTab({ agendas, periodo, periodos = [] }) {
   // próximo año, ej. 2027), pero se puede elegir otro sin cambiar todo el tablero.
   const [periodoMinisterial, setPeriodoMinisterial] = useState(periodo);
   useEffect(() => { setPeriodoMinisterial(periodo); }, [periodo]);
+  // Un archivo por dispositivo (así se envía el formato ministerial); '' = todos juntos.
+  const [dispositivoMinisterial, setDispositivoMinisterial] = useState('HOSPITAL');
   async function descargarMinisterial() {
     setDescargandoMinisterial(true);
     setErrorMinisterial('');
     try {
-      await downloadResumenMinisterial({ periodo: periodoMinisterial, servicios: filtrosServicio });
+      await downloadResumenMinisterial({ periodo: periodoMinisterial, servicios: filtrosServicio, dispositivo: dispositivoMinisterial });
     } catch (e) {
       setErrorMinisterial('No se pudo generar el resumen. Intenta de nuevo.');
     } finally {
@@ -6037,10 +6039,19 @@ function ResumenDashboardTab({ agendas, periodo, periodos = [] }) {
             >
               {[...new Set([periodo, ...periodos])].sort((a, b) => b - a).map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
+            <select
+              value={dispositivoMinisterial}
+              onChange={(e) => setDispositivoMinisterial(e.target.value)}
+              title="Dispositivo: cada uno se cruza con su propio archivo de Dotación"
+              className="text-xs bg-[#EBF5F2] text-[#2F6C5D] font-medium px-1.5 border-r border-[#4C7C74] focus:outline-none"
+            >
+              {DISPOSITIVOS_RRHH.map((d) => <option key={d.id} value={d.id}>{d.corto} ({d.deis})</option>)}
+              <option value="">Todos juntos</option>
+            </select>
             <button
               onClick={descargarMinisterial}
               disabled={descargandoMinisterial}
-              title={`Procesa la programación ${periodoMinisterial} (${filtrosServicio.length ? `${filtrosServicio.length} servicio(s) filtrado(s)` : 'todos los servicios'}) y descarga el Excel ministerial: Médicos, Profesionales no médicos y Odontólogos.`}
+              title={`Procesa la programación ${periodoMinisterial} de ${DISPOSITIVOS_RRHH.find((d) => d.id === dispositivoMinisterial)?.nombre || 'todos los dispositivos'} (${filtrosServicio.length ? `${filtrosServicio.length} servicio(s) filtrado(s)` : 'todos los servicios'}) y descarga el Excel ministerial: Médicos, Profesionales no médicos y Odontólogos.`}
               className="text-xs text-[#2F6C5D] bg-white hover:bg-[#EBF5F2] px-2.5 py-1.5 flex items-center gap-1.5 disabled:opacity-60"
             >
               {descargandoMinisterial ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
@@ -6452,6 +6463,13 @@ function UsuariosAdminTab({ users, services, onCreateUser }) {
 
 // Lineamiento: se programa a todos los profesionales y solo a ellos, así que la nómina muestra solo
 // las plantas profesionales (técnicos, administrativos, auxiliares y directivos quedan fuera).
+// Los 4 archivos de Dotación (uno por dispositivo); igual que DISPOSITIVOS en server/lib/resumenMinisterial.js.
+const DISPOSITIVOS_RRHH = [
+  { id: 'HOSPITAL', nombre: 'Hospital (especialidades y otros profesionales)', corto: 'Hospital', deis: 105100 },
+  { id: 'CESAM_CENTRO', nombre: 'CESAM Centro', corto: 'CESAM Centro', deis: 201323 },
+  { id: 'CESAM_CIAS', nombre: 'CESAM Las Compañías', corto: 'CESAM Las Compañías', deis: 201326 },
+  { id: 'ODONTOLOGIA', nombre: 'Odontología', corto: 'Odontología', deis: 105100 },
+];
 const HR_PLANTAS = ['TODAS', 'MEDICOS', 'PROFESIONALES', 'ODONTOLOGOS', 'FARMACEUTICOS'];
 const HR_PLANTA_LABEL = { TODAS: 'Todos los profesionales', MEDICOS: 'Médicos', PROFESIONALES: 'Profesionales', ODONTOLOGOS: 'Odontólogos', FARMACEUTICOS: 'Farmacéuticos' };
 
@@ -6460,25 +6478,34 @@ const HR_PLANTA_LABEL = { TODAS: 'Todos los profesionales', MEDICOS: 'Médicos',
 // programadas (bloques de jornada ya cargados). El cruce se hace por RUT cuando el profesional
 // ya lo tiene guardado; si no, cae a coincidencia por nombre (marcada aparte, menos confiable).
 function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar }) {
-  const [subiendo, setSubiendo] = useState(false);
+  // Un archivo de Dotación por dispositivo: `subiendo` guarda cuál se está cargando.
+  const [subiendo, setSubiendo] = useState('');
   const [subidaError, setSubidaError] = useState('');
   const [subidaOk, setSubidaOk] = useState('');
   const fileInputRef = useRef(null);
+  const destinoRef = useRef('');
+
+  function elegirArchivo(dispositivo) {
+    destinoRef.current = dispositivo;
+    fileInputRef.current?.click();
+  }
 
   async function manejarArchivo(e) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
-    setSubiendo(true);
+    const dispositivo = destinoRef.current;
+    if (!file || !dispositivo) return;
+    const nombre = DISPOSITIVOS_RRHH.find((d) => d.id === dispositivo)?.nombre || dispositivo;
+    setSubiendo(dispositivo);
     setSubidaError('');
     setSubidaOk('');
     try {
-      const result = await onSubirPlanilla(file);
-      setSubidaOk(`Se importaron ${result.filasImportadas} filas (hoja "${result.hoja}").`);
+      const result = await onSubirPlanilla(file, dispositivo);
+      setSubidaOk(`${nombre}: se importaron ${result.filasImportadas} filas (hoja "${result.hoja}").`);
     } catch (err) {
-      setSubidaError(err.message || 'No se pudo importar el archivo.');
+      setSubidaError(`${nombre}: ${err.message || 'No se pudo importar el archivo.'}`);
     } finally {
-      setSubiendo(false);
+      setSubiendo('');
     }
   }
 
@@ -6489,6 +6516,8 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   const [filtroUnidades, setFiltroUnidades] = useState([]);
   const [filtroServicios, setFiltroServicios] = useState([]);
   const [filtroTurno, setFiltroTurno] = useState('todos'); // 'todos' | 'con' | 'sin'
+  const [filtroDispositivo, setFiltroDispositivo] = useState(''); // '' = todos los archivos de Dotación
+  const nombreDispositivo = (id) => DISPOSITIVOS_RRHH.find((d) => d.id === id)?.corto || id;
   const todos = resumen?.items || [];
   const cargosDe = (i) => i.cargos || (i.cargo ? i.cargo.split(' / ') : []);
   const unidadesDe = (i) => i.unidades || (i.unidad ? i.unidad.split(' / ') : []);
@@ -6543,23 +6572,25 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       (filtroUnidades.length === 0 || unidadesDe(i).some((u) => filtroUnidades.includes(u))) &&
       (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(i.directivo ? DIRECTIVO_SERVICIO : SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
       (filtroTurno === 'todos' || (filtroTurno === 'con' ? i.tieneTurno : !i.tieneTurno)) &&
+      (!filtroDispositivo || (i.dispositivos || ['HOSPITAL']).includes(filtroDispositivo)) &&
       (!q || claveActividad(`${i.nombre} ${i.rut} ${i.cargo || ''} ${i.unidad || ''} ${i.directivo?.cargo || ''} ${(i.correlativos || []).join(' ')}`).includes(q))
     );
-  }, [todos, filtroCargos, filtroUnidades, filtroServicios, filtroTurno, busqueda]);
+  }, [todos, filtroCargos, filtroUnidades, filtroServicios, filtroTurno, filtroDispositivo, busqueda]);
   const totalPendientes = base.filter((i) => cumpleEstado(i, vista)).reduce((s, i) => s + Math.max(0, i.horasPendientes), 0);
   const sinAgendar = base.filter((i) => !programado(i)).length;
   const nDirectivos = base.filter((i) => i.directivo).length;
   const nSugeridos = base.filter((i) => i.sugerenciaDirectivo).length;
   const conPendientes = base.filter((i) => cumpleEstado(i, 'pendientes')).length;
   const items = useMemo(() => base.filter((i) => cumpleEstado(i, vista)), [base, vista]);
-  const hayFiltros = vista !== 'todos' || busqueda.trim() || filtroCargos.length || filtroUnidades.length || filtroServicios.length || filtroTurno !== 'todos';
+  const hayFiltros = vista !== 'todos' || busqueda.trim() || filtroCargos.length || filtroUnidades.length || filtroServicios.length || filtroTurno !== 'todos' || filtroDispositivo;
   function limpiarFiltros() {
-    setVista('todos'); setBusqueda(''); setFiltroCargos([]); setFiltroUnidades([]); setFiltroServicios([]); setFiltroTurno('todos');
+    setVista('todos'); setBusqueda(''); setFiltroCargos([]); setFiltroUnidades([]); setFiltroServicios([]); setFiltroTurno('todos'); setFiltroDispositivo('');
   }
   async function exportarFiltrados() {
     const XLSX = await import('xlsx'); // carga diferida: solo se baja al exportar
     const filas = items.map((i) => ({
       Nombre: i.nombre, RUT: `${i.rut}-${i.dv}`, Correlativo: (i.correlativos || []).join(' / '),
+      Dispositivo: (i.dispositivos || ['HOSPITAL']).map(nombreDispositivo).join(' / '),
       Planta: HR_PLANTA_LABEL[i.planta] || i.planta, Cargo: i.cargo || '', Unidad: i.unidad || '',
       Turno: i.tieneTurno ? 'Sí' : 'No', Estado: i.directivo ? 'Cargo directivo' : i.sinAgendar ? 'Sin programar' : 'Programado',
       'Cargo directivo': i.directivo?.cargo || '',
@@ -6577,32 +6608,66 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   return (
     <div className="h-full overflow-auto p-4 md:p-5 space-y-4">
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <div className="text-sm font-semibold text-slate-800">Planilla de RRHH (Dotación)</div>
-            <div className="text-xs text-slate-500 mt-1">
-              {resumen?.ultimaImportacion
-                ? `Último corte cargado: ${new Date(resumen.ultimaImportacion).toLocaleString('es-CL')}`
-                : 'Todavía no se ha cargado ninguna planilla.'}
-            </div>
-          </div>
-          <div>
-            <input ref={fileInputRef} type="file" accept=".xlsx" className="hidden" onChange={manejarArchivo} />
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={subiendo}
-              style={{ background: '#4C7C74' }}
-              className="flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {subiendo ? <Loader2 size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-              {subiendo ? 'Cargando...' : 'Cargar planilla RRHH'}
-            </button>
-          </div>
+        <div className="text-sm font-semibold text-slate-800">Planillas de RRHH (Dotación) por dispositivo</div>
+        <div className="text-xs text-slate-500 mt-1">
+          Sube la planilla de programación Minsal de cada dispositivo: la dotación se toma de su hoja <b>RRHH</b> (horas a programar = horas efectivas al centro).
+          Cada resumen ministerial se cruza solo con la dotación de su dispositivo.
+        </div>
+        <input ref={fileInputRef} type="file" accept=".xlsx" className="hidden" onChange={manejarArchivo} />
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {DISPOSITIVOS_RRHH.map((d) => {
+            const carga = resumen?.cargas?.find((c) => c.dispositivo === d.id);
+            const cargando = subiendo === d.id;
+            return (
+              <div key={d.id} className="rounded-xl border border-slate-200 p-3 flex flex-col gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-800">{d.nombre}</div>
+                  <div className="text-[10px] text-slate-400">Código DEIS {d.deis}</div>
+                </div>
+                <div className="text-[11px] text-slate-500 flex-1 space-y-0.5">
+                  {!carga?.fecha && <span className="text-[#B6522F]">Sin planilla cargada</span>}
+                  {carga?.fecha && carga.archivo && (
+                    <>
+                      <div className="font-medium text-slate-700 break-words" title="Archivo cargado">{carga.archivo}</div>
+                      {carga.fechaArchivo && (
+                        <div title="Fecha de modificación del archivo en tu equipo al momento de subirlo">
+                          Archivo modificado: {new Date(carga.fechaArchivo).toLocaleString('es-CL', { dateStyle: 'short', timeStyle: 'short' })}
+                        </div>
+                      )}
+                      <div>
+                        Cargado: {new Date(carga.fecha).toLocaleString('es-CL', { dateStyle: 'short', timeStyle: 'short' })}
+                        {carga.cargadoPor ? ` por ${carga.cargadoPor}` : ''}
+                      </div>
+                      <div>
+                        {carga.profesionales} profesionales · {carga.filas} contratos · {Number(carga.horas).toLocaleString('es-CL')} h{carga.hoja ? ` · hoja "${carga.hoja}"` : ''}
+                      </div>
+                    </>
+                  )}
+                  {carga?.fecha && !carga.archivo && (
+                    <>
+                      <div>Cargada: {new Date(carga.fecha).toLocaleString('es-CL', { dateStyle: 'short', timeStyle: 'short' })}</div>
+                      <div>{carga.filas} contratos</div>
+                      <div className="text-[10px] text-slate-400 italic">Carga anterior: sin datos del archivo. Vuelve a subirla para registrarlos.</div>
+                    </>
+                  )}
+                </div>
+                <button
+                  onClick={() => elegirArchivo(d.id)}
+                  disabled={!!subiendo}
+                  style={{ background: '#4C7C74' }}
+                  className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  {cargando ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                  {cargando ? 'Cargando...' : carga?.fecha ? 'Reemplazar planilla' : 'Cargar planilla'}
+                </button>
+              </div>
+            );
+          })}
         </div>
         {subidaError && <div className="mt-3 rounded-xl bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{subidaError}</div>}
         {subidaOk && <div className="mt-3 rounded-xl bg-[#EBF5F2] px-3 py-2 text-xs text-[#2F6C5D]">{subidaOk}</div>}
         <div className="mt-3 text-[11px] text-slate-400">
-          Cada carga reemplaza por completo los datos anteriores — sube la planilla más reciente cada corte (mensual), no un histórico.
+          Cada carga reemplaza solo la dotación de ese dispositivo — sube la planilla más reciente cada corte (mensual), no un histórico.
         </div>
       </div>
 
@@ -6683,6 +6748,10 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               <option value="con">Con turno (Ley 15.076)</option>
               <option value="sin">Sin turno</option>
             </select>
+            <select value={filtroDispositivo} onChange={(e) => setFiltroDispositivo(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+              <option value="">Todos los dispositivos</option>
+              {DISPOSITIVOS_RRHH.map((d) => <option key={d.id} value={d.id}>{d.corto}</option>)}
+            </select>
           </div>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-[11px] text-slate-500">Mostrando {items.length} de {todos.length}</span>
@@ -6702,7 +6771,8 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               <th className="text-left px-3 py-2 font-medium">RUT</th>
               <th className="text-left px-3 py-2 font-medium" title="Correlativo de contrato en Dotación">Correl.</th>
               {verPlanta && <th className="text-left px-3 py-2 font-medium">Planta</th>}
-              <th className="text-left px-3 py-2 font-medium">Cargo / Unidad</th>
+              <th className="text-left px-3 py-2 font-medium">Cargo</th>
+              <th className="text-left px-3 py-2 font-medium">Unidad</th>
               <th className="text-left px-3 py-2 font-medium">Servicio(s) programado(s)</th>
               <th className="text-right px-3 py-2 font-medium">Contratadas</th>
               <th className="text-right px-3 py-2 font-medium">Programadas</th>
@@ -6744,7 +6814,13 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                 <td className="px-3 py-1.5 text-slate-500 whitespace-nowrap">{i.rut}-{i.dv}</td>
                 <td className="px-3 py-1.5 text-slate-500">{(i.correlativos || []).join(' / ') || '—'}</td>
                 {verPlanta && <td className="px-3 py-1.5 text-slate-500">{HR_PLANTA_LABEL[i.planta] || i.planta}</td>}
-                <td className="px-3 py-1.5 text-slate-500">{i.cargo || '—'}{i.unidad ? ` · ${i.unidad}` : ''}</td>
+                <td className="px-3 py-1.5 text-slate-500">
+                  {i.cargo || '—'}
+                  {(i.dispositivos || []).some((d) => d !== 'HOSPITAL') && (
+                    <div className="text-[10px] text-[#4C7C74] font-medium">{i.dispositivos.map(nombreDispositivo).join(' / ')}</div>
+                  )}
+                </td>
+                <td className="px-3 py-1.5 text-slate-500">{i.unidad || '—'}</td>
                 <td className="px-3 py-1.5 text-slate-500">
                   {i.sinAgendar && i.directivo ? (
                     <span className="text-[10px] font-semibold text-[#6B5CA5] bg-[#EFEBF8] px-1.5 py-0.5 rounded-full">Gestión organizacional</span>
@@ -6770,10 +6846,10 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               </tr>
             ))}
             {cargando && (
-              <tr><td colSpan={verPlanta ? 9 : 8} className="px-3 py-6 text-center text-slate-400 italic">Cargando...</td></tr>
+              <tr><td colSpan={verPlanta ? 10 : 9} className="px-3 py-6 text-center text-slate-400 italic">Cargando...</td></tr>
             )}
             {!cargando && items.length === 0 && (
-              <tr><td colSpan={verPlanta ? 9 : 8} className="px-3 py-6 text-center text-slate-400 italic">{todos.length ? 'Nadie coincide con el filtro.' : 'Sin datos — carga una planilla RRHH para empezar.'}</td></tr>
+              <tr><td colSpan={verPlanta ? 10 : 9} className="px-3 py-6 text-center text-slate-400 italic">{todos.length ? 'Nadie coincide con el filtro.' : 'Sin datos — carga una planilla RRHH para empezar.'}</td></tr>
             )}
           </tbody>
         </table>
@@ -7643,8 +7719,8 @@ export default function App() {
     }
   }
 
-  async function handleUploadHrDotacion(file) {
-    const result = await uploadHrDotacion(file);
+  async function handleUploadHrDotacion(file, dispositivo) {
+    const result = await uploadHrDotacion(file, dispositivo);
     await refreshHrSummary();
     return result;
   }

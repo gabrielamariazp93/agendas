@@ -250,13 +250,13 @@ export async function deleteShiftOverride(serviceId, rotationId, overrideId) {
   });
 }
 
-export async function uploadHrDotacion(file) {
+export async function uploadHrDotacion(file, dispositivo) {
   const token = getAuthToken();
   const form = new FormData();
   form.append('file', file);
   // No se fija Content-Type a mano: el navegador arma el boundary de multipart solo si se lo
   // dejamos, por eso esto no pasa por request() (que siempre fuerza application/json).
-  const response = await fetch(`${API_BASE}/hr/import`, {
+  const response = await fetch(`${API_BASE}/hr/import${buildQuery({ dispositivo, modificado: file.lastModified })}`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: form,
@@ -269,9 +269,9 @@ export async function uploadHrDotacion(file) {
 }
 
 // Descarga el Excel del resumen de programación en formato ministerial.
-export async function downloadResumenMinisterial({ periodo, servicios }) {
+export async function downloadResumenMinisterial({ periodo, servicios, dispositivo }) {
   const token = getAuthToken();
-  const query = buildQuery({ periodo, servicios: servicios?.length ? servicios.join('|') : '' });
+  const query = buildQuery({ periodo, dispositivo, servicios: servicios?.length ? servicios.join('|') : '' });
   const response = await fetch(`${API_BASE}/reports/resumen-ministerial${query}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
