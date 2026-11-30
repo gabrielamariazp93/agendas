@@ -74,7 +74,18 @@ export function hojaDeProfesion(tipo) {
 // sobre sus contratos de ley médica (19.664 / 15.076); el resto, sobre los demás.
 const esLeyMedica = (ley) => /19\.?664|15\.?076/.test(ley || '');
 
+// Código DEIS del establecimiento según el servicio de la fila: los dos CESAM tienen código
+// propio; el resto (especialidades, otros profesionales y cargos directivos) va al del hospital.
+const DEIS_HOSPITAL = 105100;
+export function codigoDeis(servicio) {
+  const t = normalizeText(servicio);
+  if (/CESAM/.test(t) && /CENTRO/.test(t)) return 201323;
+  if (/CESAM/.test(t) && /COMPANIAS/.test(t)) return 201326;
+  return DEIS_HOSPITAL;
+}
+
 const COLUMNAS = [
+  { titulo: 'Código DEIS', ancho: 9 },
   { titulo: 'RUTSDV', ancho: 11 },
   { titulo: 'DV', ancho: 4 },
   { titulo: 'Correlativo contrato', ancho: 11 },
@@ -238,6 +249,7 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
     if (idAct === '') avisos.sinCodigoAct.add(`${f.actividad} (${f.hoja === 'no_medicos' ? f.tipo : 'médico'})`);
     const programado = programadoPersona.get(`${f.hoja}|${f.persona}`) || 0;
     porHoja[f.hoja].push([
+      codigoDeis(f.servicio),
       f.rut ? Number(f.rut) : '',
       dv,
       correlativo,
@@ -271,7 +283,7 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, dire
     ws['!freeze'] = { xSplit: 0, ySplit: 1 };
     // % asignado del contrato con formato porcentaje.
     for (let r = 1; r <= porHoja[h.id].length; r += 1) {
-      const cell = ws[XLSX.utils.encode_cell({ r, c: 12 })];
+      const cell = ws[XLSX.utils.encode_cell({ r, c: COLUMNAS.findIndex((c) => c.titulo === '% asignado del contrato') })];
       if (cell && typeof cell.v === 'number') cell.z = '0%';
     }
     XLSX.utils.book_append_sheet(wb, ws, h.nombre);
