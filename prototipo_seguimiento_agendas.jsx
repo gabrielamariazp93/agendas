@@ -39,6 +39,8 @@ import {
   fetchHrSummary,
   downloadResumenMinisterial,
   fetchHrPersonas,
+  marcarDirectivo,
+  quitarDirectivo,
   uploadPabellonPlan,
   fetchPabellonSummary,
   fetchPabellonCapacidad,
@@ -6457,7 +6459,7 @@ const HR_PLANTA_LABEL = { TODAS: 'Todos los profesionales', MEDICOS: 'Médicos',
 // (ley 19.664, sumadas entre TODOS los servicios donde aparece la persona) vs. horas
 // programadas (bloques de jornada ya cargados). El cruce se hace por RUT cuando el profesional
 // ya lo tiene guardado; si no, cae a coincidencia por nombre (marcada aparte, menos confiable).
-function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla }) {
+function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar }) {
   const [subiendo, setSubiendo] = useState(false);
   const [subidaError, setSubidaError] = useState('');
   const [subidaOk, setSubidaOk] = useState('');
@@ -6494,15 +6496,44 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   const opcionesUnidad = useMemo(() => [...new Set(todos.flatMap(unidadesDe))].sort(), [todos]);
   const opcionesServicio = useMemo(() => [...new Set(todos.flatMap((i) => i.servicios || []))].sort(), [todos]);
   const SIN_SERVICIO = '(Sin programar)';
+  const DIRECTIVO_SERVICIO = '(Cargo directivo)';
+  // Un cargo directivo sin agenda cuenta como programado: sus horas son de gestión organizacional.
+  const programado = (i) => !i.sinAgendar || !!i.directivo;
   const cumpleEstado = (i, v) => {
     if (v === 'todos') return true;
-    if (v === 'sin') return i.sinAgendar;
-    if (v === 'programado') return !i.sinAgendar;
-    if (v === 'pendientes') return !i.sinAgendar && i.horasPendientes > 0;
-    if (v === 'completo') return !i.sinAgendar && i.horasPendientes === 0;
-    if (v === 'exceso') return !i.sinAgendar && i.horasPendientes < 0;
+    if (v === 'sin') return !programado(i);
+    if (v === 'programado') return programado(i);
+    if (v === 'pendientes') return programado(i) && i.horasPendientes > 0;
+    if (v === 'completo') return programado(i) && i.horasPendientes === 0;
+    if (v === 'exceso') return programado(i) && i.horasPendientes < 0;
+    if (v === 'directivo') return !!i.directivo;
+    if (v === 'sugerido') return !!i.sugerenciaDirectivo;
     return true;
   };
+  const [guardandoDirectivo, setGuardandoDirectivo] = useState('');
+  const [errorDirectivo, setErrorDirectivo] = useState('');
+  async function cambiarDirectivo(i, marcar) {
+    setErrorDirectivo('');
+    let cargo = null;
+    if (marcar) {
+      cargo = window.prompt(
+        `Cargo directivo de ${i.nombre}\n(sus horas de contrato que no estén en una agenda se considerarán Gestión Organizacional):`,
+        i.directivo?.cargo || i.sugerenciaDirectivo || '',
+      );
+      if (cargo === null) return;
+      if (!cargo.trim()) { setErrorDirectivo('Escribe el nombre del cargo directivo.'); return; }
+    } else if (!window.confirm(`¿Quitar a ${i.nombre} de los cargos directivos?`)) return;
+    setGuardandoDirectivo(i.rut);
+    try {
+      if (marcar) await marcarDirectivo(i.rut, cargo.trim());
+      else await quitarDirectivo(i.rut);
+      await onRecargar?.();
+    } catch (err) {
+      setErrorDirectivo(err.message || 'No se pudo guardar el cargo directivo.');
+    } finally {
+      setGuardandoDirectivo('');
+    }
+  }
   // Filtros distintos del estado: los indicadores de arriba se calculan sobre esto, así reflejan
   // el cargo/unidad/servicio elegido y cada tarjeta sigue sirviendo de filtro rápido de estado.
   const base = useMemo(() => {
@@ -6510,13 +6541,15 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
     return todos.filter((i) =>
       (filtroCargos.length === 0 || cargosDe(i).some((c) => filtroCargos.includes(c))) &&
       (filtroUnidades.length === 0 || unidadesDe(i).some((u) => filtroUnidades.includes(u))) &&
-      (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
+      (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(i.directivo ? DIRECTIVO_SERVICIO : SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
       (filtroTurno === 'todos' || (filtroTurno === 'con' ? i.tieneTurno : !i.tieneTurno)) &&
-      (!q || claveActividad(`${i.nombre} ${i.rut} ${i.cargo || ''} ${i.unidad || ''} ${(i.correlativos || []).join(' ')}`).includes(q))
+      (!q || claveActividad(`${i.nombre} ${i.rut} ${i.cargo || ''} ${i.unidad || ''} ${i.directivo?.cargo || ''} ${(i.correlativos || []).join(' ')}`).includes(q))
     );
   }, [todos, filtroCargos, filtroUnidades, filtroServicios, filtroTurno, busqueda]);
   const totalPendientes = base.filter((i) => cumpleEstado(i, vista)).reduce((s, i) => s + Math.max(0, i.horasPendientes), 0);
-  const sinAgendar = base.filter((i) => i.sinAgendar).length;
+  const sinAgendar = base.filter((i) => !programado(i)).length;
+  const nDirectivos = base.filter((i) => i.directivo).length;
+  const nSugeridos = base.filter((i) => i.sugerenciaDirectivo).length;
   const conPendientes = base.filter((i) => cumpleEstado(i, 'pendientes')).length;
   const items = useMemo(() => base.filter((i) => cumpleEstado(i, vista)), [base, vista]);
   const hayFiltros = vista !== 'todos' || busqueda.trim() || filtroCargos.length || filtroUnidades.length || filtroServicios.length || filtroTurno !== 'todos';
@@ -6528,9 +6561,11 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
     const filas = items.map((i) => ({
       Nombre: i.nombre, RUT: `${i.rut}-${i.dv}`, Correlativo: (i.correlativos || []).join(' / '),
       Planta: HR_PLANTA_LABEL[i.planta] || i.planta, Cargo: i.cargo || '', Unidad: i.unidad || '',
-      Turno: i.tieneTurno ? 'Sí' : 'No', Estado: i.sinAgendar ? 'Sin programar' : 'Programado',
+      Turno: i.tieneTurno ? 'Sí' : 'No', Estado: i.directivo ? 'Cargo directivo' : i.sinAgendar ? 'Sin programar' : 'Programado',
+      'Cargo directivo': i.directivo?.cargo || '',
       'Servicio(s) programado(s)': (i.servicios || []).join(', '),
-      'Horas contratadas': i.horasContratadas, 'Horas programadas': i.horasProgramadas, 'Horas pendientes': i.horasPendientes,
+      'Horas contratadas': i.horasContratadas, 'Horas programadas': i.horasProgramadas,
+      'Horas gestión organizacional (directivo)': i.horasGestion || 0, 'Horas pendientes': i.horasPendientes,
     }));
     const ws = XLSX.utils.json_to_sheet(filas);
     const wb = XLSX.utils.book_new();
@@ -6586,9 +6621,10 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       </div>
 
       {error && <div className="rounded-xl bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
+      {errorDirectivo && <div className="rounded-xl bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{errorDirectivo}</div>}
 
       {!cargando && resumen && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <button onClick={() => setVista('todos')} className={`text-left bg-white rounded-xl border p-3 ${vista === 'todos' ? 'border-[#4C7C74] ring-1 ring-[#4C7C74]' : 'border-slate-200 hover:border-slate-300'}`}>
             <div className="text-[11px] text-slate-500">Profesionales con contrato vigente</div>
             <div className="text-xl font-semibold text-slate-800 mt-0.5">{base.length}</div>
@@ -6600,6 +6636,15 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
           <button onClick={() => setVista('pendientes')} className={`text-left bg-white rounded-xl border p-3 ${vista === 'pendientes' ? 'border-[#B6522F] ring-1 ring-[#B6522F]' : 'border-slate-200 hover:border-slate-300'}`}>
             <div className="text-[11px] text-slate-500">Programados con horas pendientes</div>
             <div className="text-xl font-semibold mt-0.5" style={{ color: conPendientes > 0 ? '#B6522F' : '#1e293b' }}>{conPendientes}</div>
+          </button>
+          <button onClick={() => setVista('directivo')} className={`text-left bg-white rounded-xl border p-3 ${vista === 'directivo' ? 'border-[#6B5CA5] ring-1 ring-[#6B5CA5]' : 'border-slate-200 hover:border-slate-300'}`}>
+            <div className="text-[11px] text-slate-500">Cargos directivos (gestión)</div>
+            <div className="text-xl font-semibold mt-0.5 text-[#6B5CA5]">{nDirectivos}</div>
+            {nSugeridos > 0 && (
+              <div onClick={(e) => { e.stopPropagation(); setVista('sugerido'); }} className="text-[10px] text-slate-500 hover:underline mt-0.5">
+                {nSugeridos} sugerido{nSugeridos === 1 ? '' : 's'} por Dotación
+              </div>
+            )}
           </button>
           <div className="bg-white rounded-xl border border-slate-200 p-3">
             <div className="text-[11px] text-slate-500">Total horas pendientes por programar</div>
@@ -6627,10 +6672,12 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               <option value="pendientes">Programados con horas pendientes</option>
               <option value="completo">Programados sin horas pendientes</option>
               <option value="exceso">Programados sobre lo contratado</option>
+              <option value="directivo">Cargos directivos (gestión organizacional)</option>
+              <option value="sugerido">Sugeridos como directivos por Dotación</option>
             </select>
             <FiltroMultiServicio servicios={opcionesCargo} seleccionados={filtroCargos} onCambiar={setFiltroCargos} textoTodos="Todos los cargos" plural="cargos" />
             <FiltroMultiServicio servicios={opcionesUnidad} seleccionados={filtroUnidades} onCambiar={setFiltroUnidades} textoTodos="Todas las unidades" plural="unidades" />
-            <FiltroMultiServicio servicios={[SIN_SERVICIO, ...opcionesServicio]} seleccionados={filtroServicios} onCambiar={setFiltroServicios} textoTodos="Todos los servicios programados" plural="servicios" />
+            <FiltroMultiServicio servicios={[SIN_SERVICIO, DIRECTIVO_SERVICIO, ...opcionesServicio]} seleccionados={filtroServicios} onCambiar={setFiltroServicios} textoTodos="Todos los servicios programados" plural="servicios" />
             <select value={filtroTurno} onChange={(e) => setFiltroTurno(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
               <option value="todos">Con y sin turno</option>
               <option value="con">Con turno (Ley 15.076)</option>
@@ -6668,13 +6715,40 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                 <td className="px-3 py-1.5 text-slate-700">
                   {i.nombre}
                   {i.tieneTurno && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Turno</span>}
+                  <div className="mt-0.5">
+                    {guardandoDirectivo === i.rut ? (
+                      <Loader2 size={11} className="animate-spin text-slate-400" />
+                    ) : i.directivo ? (
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#6B5CA5] bg-[#EFEBF8] px-1.5 py-0.5 rounded-full"
+                        title={`Cargo directivo: sus horas sin agenda se cuentan como Gestión Organizacional.${i.directivo.marcadoPor ? ` Marcado por ${i.directivo.marcadoPor}.` : ''}`}
+                      >
+                        <button onClick={() => cambiarDirectivo(i, true)} className="hover:underline">Directivo: {i.directivo.cargo}</button>
+                        <button onClick={() => cambiarDirectivo(i, false)} title="Quitar cargo directivo" className="hover:text-[#B6522F]"><X size={10} /></button>
+                      </span>
+                    ) : i.sugerenciaDirectivo ? (
+                      <button
+                        onClick={() => cambiarDirectivo(i, true)}
+                        title="Dotación indica una función directiva. Clic para marcarlo como cargo directivo."
+                        className="text-[10px] text-[#6B5CA5] border border-dashed border-[#6B5CA5] px-1.5 py-0.5 rounded-full hover:bg-[#EFEBF8]"
+                      >
+                        ¿Directivo? {i.sugerenciaDirectivo}
+                      </button>
+                    ) : (
+                      <button onClick={() => cambiarDirectivo(i, true)} className="text-[10px] text-slate-400 hover:text-[#6B5CA5] hover:underline">
+                        + cargo directivo
+                      </button>
+                    )}
+                  </div>
                 </td>
                 <td className="px-3 py-1.5 text-slate-500 whitespace-nowrap">{i.rut}-{i.dv}</td>
                 <td className="px-3 py-1.5 text-slate-500">{(i.correlativos || []).join(' / ') || '—'}</td>
                 {verPlanta && <td className="px-3 py-1.5 text-slate-500">{HR_PLANTA_LABEL[i.planta] || i.planta}</td>}
                 <td className="px-3 py-1.5 text-slate-500">{i.cargo || '—'}{i.unidad ? ` · ${i.unidad}` : ''}</td>
                 <td className="px-3 py-1.5 text-slate-500">
-                  {i.sinAgendar ? (
+                  {i.sinAgendar && i.directivo ? (
+                    <span className="text-[10px] font-semibold text-[#6B5CA5] bg-[#EFEBF8] px-1.5 py-0.5 rounded-full">Gestión organizacional</span>
+                  ) : i.sinAgendar ? (
                     <span className="text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Sin agendar</span>
                   ) : (
                     <>
@@ -6684,7 +6758,14 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                   )}
                 </td>
                 <td className="px-3 py-1.5 text-right text-slate-600">{i.horasContratadas.toFixed(1)}</td>
-                <td className="px-3 py-1.5 text-right text-slate-600">{i.horasProgramadas.toFixed(1)}</td>
+                <td className="px-3 py-1.5 text-right text-slate-600">
+                  {i.horasProgramadas.toFixed(1)}
+                  {i.horasGestion > 0 && (
+                    <div className="text-[10px] text-[#6B5CA5]" title="Horas de contrato consideradas Gestión Organizacional por cargo directivo">
+                      +{i.horasGestion.toFixed(1)} gestión
+                    </div>
+                  )}
+                </td>
                 <td className="px-3 py-1.5 text-right font-medium" style={{ color: i.horasPendientes > 0 ? '#B6522F' : '#1e293b' }}>{i.horasPendientes.toFixed(1)}</td>
               </tr>
             ))}
@@ -8024,6 +8105,7 @@ export default function App() {
             planta={plantaRrhh}
             onCambiarPlanta={setPlantaRrhh}
             onSubirPlanilla={handleUploadHrDotacion}
+            onRecargar={() => refreshHrSummary(plantaRrhh)}
           />
         )}
         {tab === 'infraestructura' && HR_ROLES.includes(role) && (

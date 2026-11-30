@@ -110,6 +110,8 @@ export function tokensNombre(nombre) {
 export const coincideNombre = (tokensAgenda, tokensDotacion) => tokensAgenda.length >= 2
   && tokensAgenda.every((t) => tokensDotacion.includes(t));
 
+const ACTIVIDAD_GESTION = 'Gestión Organizacional (Administrativo/ Jefatura)';
+
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -119,8 +121,9 @@ const r2 = (v) => Math.round(v * 100) / 100;
  * @param catalogo  CatalogActivity[] — para TIPO / requiere rendimiento de bloques sin vínculo
  * @param fechaCorte fecha contra la que se evalúa la vigencia de los contratos
  */
-export function construirResumenMinisterial({ agendas, contratos, catalogo, fechaCorte = new Date() }) {
+export function construirResumenMinisterial({ agendas, contratos, catalogo, directivos = [], fechaCorte = new Date() }) {
   const codigos = cargarCodigos();
+  const directivosIncluidos = [];
   const vigente = (c) => (!c.fechaInicioContrato || c.fechaInicioContrato <= fechaCorte)
     && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= fechaCorte);
   // Lineamiento: se programa a todos los profesionales y solo a ellos. Técnicos, administrativos,
@@ -176,6 +179,32 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, fech
         f.sumaRend += b.performance * b.durationMinutes;
       }
     }
+  }
+
+  // 1b. Cargos directivos: las horas de contrato que no están en agendas van como Gestión
+  // Organizacional (Ambulatorio, no clínica), así el delta contra contrato queda en cero.
+  for (const d of directivos) {
+    const todos = contratosPorRut.get(d.rut);
+    if (!todos?.length) continue;
+    const persona = `rut:${d.rut}`;
+    const propias = [...filas.values()].filter((f) => f.persona === persona);
+    const planta = normalizeText(todos[0].planta);
+    const hoja = propias[0]?.hoja || (planta === 'MEDICOS' ? 'medicos' : planta === 'ODONTOLOGOS' ? 'odontologos' : 'no_medicos');
+    const deHoja = todos.filter((c) => (hoja === 'medicos' ? esLeyMedica(c.ley) : !esLeyMedica(c.ley)));
+    // Ley 15.076 es turno, no jornada: no se convierte en horas de gestión.
+    const horasContrato = (deHoja.length ? deHoja : todos)
+      .filter((c) => !/15\.?076/.test(c.ley || ''))
+      .reduce((s, c) => s + (c.numeroHoras || 0), 0);
+    const programado = propias.filter((f) => f.hoja === hoja).reduce((s, f) => s + f.minutos / 60, 0);
+    const gestion = horasContrato - programado;
+    if (gestion <= 0) continue;
+    filas.set(`${hoja}|${persona}|DIRECTIVO`, {
+      hoja, persona, servicio: `Cargo directivo: ${d.cargo}`, rut: d.rut, nombre: todos[0].nombreFuncionario,
+      tipo: propias[0]?.tipo || todos[0].cargo || '', proceso: 'Ambulatorio', especialidad: 'No Aplica',
+      actividad: ACTIVIDAD_GESTION, minutos: Math.round(gestion * 60), minRend: 0, sumaRend: 0,
+      requiereRend: 'NR', tipoAct: 'NC',
+    });
+    directivosIncluidos.push(`${todos[0].nombreFuncionario} (${d.cargo}: ${r1(gestion)} h)`);
   }
 
   // 2. Total programado por persona y hoja (para el delta contra contrato).
@@ -252,6 +281,7 @@ export function construirResumenMinisterial({ agendas, contratos, catalogo, fech
     ['Resumen de programación — avisos de la exportación'],
     [],
     ['Excluidos: en Dotación no son profesionales (técnico, administrativo, auxiliar)', lista(excluidosNoProfesionales).join('; ') || '—'],
+    ['Cargos directivos: horas de contrato sin agenda cargadas como Gestión Organizacional', lista(directivosIncluidos).join('; ') || '—'],
     ['Profesionales sin RUT en la agenda (no cruzan con RRHH)', lista(avisos.sinRut).join('; ') || '—'],
     ['RUT no encontrado en la Dotación cargada', lista(avisos.sinContrato).join('; ') || '—'],
     ['Con más de un contrato vigente (correlativos separados por " / ")', lista(avisos.variosContratos).join('; ') || '—'],

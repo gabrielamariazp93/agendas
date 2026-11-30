@@ -944,13 +944,54 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
     }),
   ]);
 
-  const { buffer } = construirResumenMinisterial({ agendas, contratos, catalogo });
+  // Los directivos no pertenecen a un servicio: solo entran en el resumen completo (sin filtro).
+  const directivos = !pedidos && req.authUser.role !== 'jefe_servicio' ? await prisma.hrDirectivo.findMany() : [];
+  const { buffer } = construirResumenMinisterial({ agendas, contratos, catalogo, directivos });
   const sufijo = pedidos && pedidos.length === 1 ? `_${normalizeText(pedidos[0]).replace(/[^A-Z0-9]+/g, '_')}` : '';
   const nombre = `Resumen_programacion_${periodo}${sufijo}.xlsx`;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
   res.send(buffer);
 });
+
+// Funciones/cargos de Dotación que sugieren un cargo directivo (solo sugerencia en la nómina).
+const DIRECTIVO_RE = /\b(DIRECTOR|SUBDIRECTOR|SUBDIRECCION|JEFE|JEFA|JEFATURA|COORDINADOR|COORDINADORA)\b/;
+
+// Marca / desmarca a un profesional como cargo directivo (por RUT).
+app.put('/api/hr/directivos/:rut', async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  const rut = String(req.params.rut || '').trim();
+  const cargo = typeof req.body?.cargo === 'string' ? req.body.cargo.trim() : '';
+  if (!rut || !cargo) return res.status(400).json({ error: 'Indica el RUT y el cargo directivo.' });
+  const data = { cargo: cargo.slice(0, 120), createdBy: req.authUser.name || null };
+  const row = await prisma.hrDirectivo.upsert({ where: { rut }, create: { rut, ...data }, update: data });
+  res.json(row);
+});
+
+app.delete('/api/hr/directivos/:rut', async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  await prisma.hrDirectivo.deleteMany({ where: { rut: String(req.params.rut || '').trim() } });
+  res.status(204).end();
+});
+
+// Contratos de las plantas profesionales en memoria: la Dotación solo cambia al cargar una
+// planilla nueva (que reemplaza todo), así que se vuelve a leer solo si cambió la fecha de carga.
+// Bajarlos cada vez tardaba entre 3 y 14 s contra Neon.
+let cacheContratos = { stamp: undefined, rows: [] };
+async function contratosProfesionales(stampImport) {
+  const stamp = stampImport ? new Date(stampImport).getTime() : null;
+  if (cacheContratos.stamp === stamp) return cacheContratos.rows;
+  const rows = await prisma.hrContract.findMany({
+    where: { planta: { in: PLANTAS_PROFESIONALES } },
+    select: {
+      rut: true, dv: true, nombreFuncionario: true, planta: true, cargo: true, unidadDescripcion: true,
+      funcionDescripcion: true, correlativo: true, ley: true, numeroHoras: true,
+      fechaInicioContrato: true, fechaTerminoContrato: true,
+    },
+  });
+  cacheContratos = { stamp, rows };
+  return rows;
+}
 
 app.get('/api/hr/summary', async (req, res) => {
   if (!requireRoles(req, res, HR_ROLES)) return;
@@ -964,10 +1005,23 @@ app.get('/api/hr/summary', async (req, res) => {
   const planta = plantaPedida === 'TODAS' || PLANTAS_PROFESIONALES.includes(plantaPedida) ? plantaPedida : 'TODAS';
   const plantas = planta === 'TODAS' ? PLANTAS_PROFESIONALES : [planta];
 
-  const [contracts, lastImport] = await Promise.all([
-    prisma.hrContract.findMany({ where: { planta: { in: plantas } } }),
+  // Todo en paralelo. Las horas programadas se suman en la base (groupBy) en vez de bajar cada
+  // bloque: con ~10 mil bloques eso tardaba ~20 s contra Neon.
+  const [lastImport, directivosRows, professionalsRaw, minutosPorProf] = await Promise.all([
     prisma.hrContract.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+    prisma.hrDirectivo.findMany(),
+    prisma.agendaProfessional.findMany({
+      where: { agenda: { planningPeriod: periodo } },
+      select: { id: true, name: true, rut: true, agenda: { select: { serviceName: true } } },
+    }),
+    prisma.agendaBlock.groupBy({
+      by: ['professionalId'],
+      where: { isShift: false, agenda: { planningPeriod: periodo } },
+      _sum: { durationMinutes: true },
+    }),
   ]);
+  const contracts = (await contratosProfesionales(lastImport?.createdAt)).filter((c) => plantas.includes(c.planta));
+  const directivos = new Map(directivosRows.map((d) => [d.rut, d]));
 
   const now = new Date();
   const porRut = new Map(); // rut -> { nombre, cargo, unidad, horasContratadas, tieneTurno, dv }
@@ -978,11 +1032,12 @@ app.get('/api/hr/summary', async (req, res) => {
     if (!porRut.has(c.rut)) {
       porRut.set(c.rut, {
         rut: c.rut, dv: c.dv, nombre: c.nombreFuncionario, cargos: new Set(), unidades: new Set(),
-        plantas: new Set(), correlativos: new Set(), horasContratadas: 0, tieneTurno: false,
+        plantas: new Set(), correlativos: new Set(), funciones: new Set(), horasContratadas: 0, tieneTurno: false,
       });
     }
     const acc = porRut.get(c.rut);
     acc.plantas.add(c.planta);
+    if (c.funcionDescripcion) acc.funciones.add(c.funcionDescripcion);
     if (c.cargo) acc.cargos.add(c.cargo);
     if (c.unidadDescripcion) acc.unidades.add(c.unidadDescripcion);
     if (c.correlativo) acc.correlativos.add(c.correlativo);
@@ -994,14 +1049,8 @@ app.get('/api/hr/summary', async (req, res) => {
   // Todos los profesionales ya cargados (de cualquier servicio) con sus horas de jornada
   // programadas (excluye turno) y en qué agenda(s) aparecen — se cruza en memoria porque el
   // universo de profesionales es chico (unos cientos), no miles.
-  const professionals = await prisma.agendaProfessional.findMany({
-    where: { agenda: { planningPeriod: periodo } },
-    select: {
-      id: true, name: true, rut: true,
-      agenda: { select: { serviceName: true } },
-      blocks: { where: { isShift: false }, select: { durationMinutes: true } },
-    },
-  });
+  const minutos = new Map(minutosPorProf.map((g) => [g.professionalId, g._sum.durationMinutes || 0]));
+  const professionals = professionalsRaw.map((p) => ({ ...p, minutos: minutos.get(p.id) || 0 }));
 
   // Cruce por nombre solo para quienes aún no tienen RUT en la agenda: Dotación usa
   // "APELLIDOS NOMBRES" y la agenda suele usar "Nombre Apellido", así que se compara por palabras.
@@ -1017,10 +1066,15 @@ app.get('/api/hr/summary', async (req, res) => {
       coincidenciaPorNombre = matches.length > 0;
     }
     const horasProgramadas = matches.reduce(
-      (sum, p) => sum + p.blocks.reduce((s, b) => s + b.durationMinutes, 0) / 60,
+      (sum, p) => sum + p.minutos / 60,
       0
     );
     const servicios = [...new Set(matches.map((p) => p.agenda.serviceName))];
+    // Cargo directivo: lo que el contrato tenga sin agendar es Gestión Organizacional.
+    const dir = directivos.get(acc.rut);
+    const horasGestion = dir ? Math.max(0, acc.horasContratadas - horasProgramadas) : 0;
+    // Sugerencia (no se aplica sola): Dotación a veces trae la función directiva.
+    const funcionDirectiva = [...acc.funciones, ...acc.cargos].find((f) => DIRECTIVO_RE.test(normalizeText(f)));
     resultado.push({
       rut: acc.rut,
       dv: acc.dv,
@@ -1034,7 +1088,11 @@ app.get('/api/hr/summary', async (req, res) => {
       tieneTurno: acc.tieneTurno,
       horasContratadas: Math.round(acc.horasContratadas * 10) / 10,
       horasProgramadas: Math.round(horasProgramadas * 10) / 10,
-      horasPendientes: Math.round((acc.horasContratadas - horasProgramadas) * 10) / 10,
+      horasPendientes: Math.round((acc.horasContratadas - horasProgramadas - horasGestion) * 10) / 10,
+      horasGestion: Math.round(horasGestion * 10) / 10,
+      funciones: [...acc.funciones].sort(),
+      directivo: dir ? { cargo: dir.cargo, marcadoPor: dir.createdBy, fecha: dir.updatedAt } : null,
+      sugerenciaDirectivo: !dir && funcionDirectiva ? funcionDirectiva : null,
       servicios,
       coincidenciaPorNombre,
       sinAgendar: matches.length === 0,
@@ -2895,6 +2953,10 @@ if (fs.existsSync(distDir)) {
 
 app.listen(port, host, () => {
   console.log(`API listening on http://${host}:${port}`);
+  // Precarga la Dotación en memoria para que la primera apertura de RRHH no espere esa descarga.
+  prisma.hrContract.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
+    .then((last) => contratosProfesionales(last?.createdAt))
+    .catch((err) => console.warn('No se pudo precargar la Dotación:', err.message));
 });
 
 // Revisa vencimientos de vigencia al iniciar y luego cada 6 horas — suficiente para un

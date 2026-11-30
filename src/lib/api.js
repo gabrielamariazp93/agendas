@@ -295,6 +295,14 @@ export async function fetchHrSummary(params) {
   return request(`/hr/summary${buildQuery(params)}`);
 }
 
+export async function marcarDirectivo(rut, cargo) {
+  return request(`/hr/directivos/${encodeURIComponent(rut)}`, { method: 'PUT', body: JSON.stringify({ cargo }) });
+}
+
+export async function quitarDirectivo(rut) {
+  return request(`/hr/directivos/${encodeURIComponent(rut)}`, { method: 'DELETE' });
+}
+
 export async function fetchHrPersonas(q, planta) {
   return request(`/hr/personas${buildQuery({ q, planta })}`);
 }
