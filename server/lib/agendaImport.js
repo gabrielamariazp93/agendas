@@ -16,6 +16,8 @@ const HOJAS_EXCLUIDAS = new Set([
   'PROFESIONALES', 'RESUMEN', 'RESUMEN2', 'INDICADORES', 'PROGRAMACION_SEMANAL',
   'PRESTACIONES', 'EXCELL', 'TABLAS', 'CALENDARIO CONSOLIDADO', 'RESUMEN HORAS MÉDICO',
   'RESUMEN HORAS MEDICO', 'HOJA1', 'HOJA2', 'HOJA3', 'CONSULTORIAS',
+  // Hojas del "Formato de agenda" (scripts/generar_formato_agenda.mjs).
+  'INSTRUCCIONES', 'DATOS AGENDA', 'EJEMPLO', 'CATALOGO',
 ]);
 
 function toMinutes(value) {
@@ -115,6 +117,9 @@ function parseSheet(sheetName, rows) {
   const idxActividad = colIndexFor(headerRowValues, diaCol, 'ACTIVIDAD');
   const idxBox = colIndexFor(headerRowValues, diaCol, 'BOX');
   const idxCupos = colIndexFor(headerRowValues, diaCol, 'CUPOS');
+  // Opcional (formato de agenda 2027): proceso del catálogo elegido por el equipo. Las planillas
+  // antiguas no lo traen y el proceso se deduce de la actividad.
+  const idxProceso = colIndexFor(headerRowValues, diaCol, 'PROCESO');
 
   const bloques = [];
   const advertencias = [];
@@ -146,6 +151,7 @@ function parseSheet(sheetName, rows) {
       actividad: String(actividad).trim(),
       box: idxBox != null && row[idxBox] != null ? String(row[idxBox]).trim() : null,
       cupos: idxCupos != null && typeof row[idxCupos] === 'number' ? row[idxCupos] : null,
+      proceso: idxProceso != null && row[idxProceso] != null && String(row[idxProceso]).trim() ? String(row[idxProceso]).trim() : null,
     });
   }
 
@@ -154,7 +160,7 @@ function parseSheet(sheetName, rows) {
   const seen = new Set();
   const dedup = [];
   for (const b of bloques) {
-    const key = `${b.dia}|${b.inicioMin}|${b.inicioMin + b.duracionMin}|${b.actividad}`;
+    const key = `${b.dia}|${b.inicioMin}|${b.inicioMin + b.duracionMin}|${b.actividad}|${b.proceso || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     dedup.push(b);
@@ -281,10 +287,15 @@ function sugerirActividades(actividad, candidatos) {
 // cuando no hay match, se calculan sugerencias por similitud de texto contra el catálogo real
 // para que el usuario elija una y la confirme explícitamente en un siguiente intento — nunca se
 // aplica una corrección sin que alguien la haya visto y aceptado.
+// Clave de un bloque para cruzarlo con el catálogo: actividad + proceso (si la planilla lo indica).
+export function claveBloque(b) {
+  return b.proceso ? `${b.proceso}|${b.actividad}` : b.actividad;
+}
+
 export async function validateAgendaImport(prisma, profesionales, { profession, specialty, overrides = {} }) {
-  const actividades = new Set();
+  const claves = new Map(); // clave -> { actividad, proceso }
   for (const p of profesionales) {
-    for (const b of p.bloques) actividades.add(b.actividad);
+    for (const b of p.bloques) claves.set(claveBloque(b), { actividad: b.actividad, proceso: b.proceso || null });
   }
 
   const catalogo = await prisma.catalogActivity.findMany({
@@ -294,16 +305,25 @@ export async function validateAgendaImport(prisma, profesionales, { profession, 
 
   const catalogMap = new Map();
   const errores = [];
-  for (const actividad of actividades) {
+  for (const [clave, { actividad, proceso }] of claves) {
     const textoBuscado = overrides[actividad] || actividad;
-    const rows = catalogo.filter((c) => c.activity === textoBuscado);
+    const rows = catalogo.filter((c) => c.activity === textoBuscado
+      && (!proceso || normalizeText(c.process) === normalizeText(proceso)));
+    if (!rows.length && proceso && catalogo.some((c) => c.activity === textoBuscado)) {
+      errores.push({
+        actividad,
+        mensaje: `"${textoBuscado}" no existe en el proceso ${proceso} para ${profession} / ${specialty}.`,
+        sugerencias: [],
+      });
+      continue;
+    }
     rows.sort((a, b) => {
       const bySpecialty = (a.specialty === specialty ? 0 : 1) - (b.specialty === specialty ? 0 : 1);
       if (bySpecialty !== 0) return bySpecialty;
       return (a.process === 'Ambulatorio' ? 0 : 1) - (b.process === 'Ambulatorio' ? 0 : 1);
     });
     if (rows[0]) {
-      catalogMap.set(actividad, rows[0]);
+      catalogMap.set(clave, rows[0]);
     } else {
       errores.push({
         actividad,
@@ -385,7 +405,7 @@ export async function applyAgendaImport(tx, { mode, profession, specialty, profe
     });
 
     const blocksData = p.bloques.map((b) => {
-      const cat = catalogMap.get(b.actividad);
+      const cat = catalogMap.get(claveBloque(b));
       return {
         agendaId,
         professionalId: professional.id,

@@ -88,11 +88,18 @@ function parseHojaRrhhProgramacion(workbook, sheetName) {
   const num = (v) => (v === null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
   const contracts = [];
   const deis = new Set();
+  // Un titular con dos ausencias seguidas (ej. licencia maternal + postnatal parental) aparece en
+  // dos filas con el mismo reemplazante y el mismo contrato: es un solo contrato, no dos.
+  const vistos = new Set();
   for (const row of rows.slice(hi + 1)) {
     if (!row) continue;
     const rutRaw = row[col.rut] ?? (col.rutTit !== -1 ? row[col.rutTit] : null);
     const nombre = row[col.nombre];
     if (!rutRaw || !nombre) continue; // filas con fórmulas vacías al final de la hoja
+    const claveContrato = [col.rutTit !== -1 ? normalizeRut(row[col.rutTit]) : '', normalizeRut(rutRaw),
+      col.correlativo !== -1 ? String(row[col.correlativo] ?? '').trim() : '', leyDesdeCelda(row[col.ley])].join('|');
+    if (vistos.has(claveContrato)) continue;
+    vistos.add(claveContrato);
     if (col.deis !== -1 && row[col.deis] != null) deis.add(Number(row[col.deis]));
     const horasContrato = col.horasContrato !== -1 ? num(row[col.horasContrato]) : null;
     const horasEfectivas = col.horasEfectivas !== -1 ? num(row[col.horasEfectivas]) : null;

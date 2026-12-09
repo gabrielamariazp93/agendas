@@ -20,7 +20,8 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "node prisma/seed.js",
-    "catalog:import": "node scripts/import_catalog.js"
+    "catalog:import": "node scripts/import_catalog.js",
+    "local": "concurrently \"node --env-file=.env server/index.js\" \"npm run dev:client\""
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

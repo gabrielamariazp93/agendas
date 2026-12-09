@@ -31,6 +31,8 @@ model User {
   role          String
   passwordHash  String
   serviceId     String?
+  // Jefatura de una sola programación de su servicio (MEDICA / ENFERMERIA). null = todas.
+  programa      String?
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   service       Service?      @relation(fields: [serviceId], references: [id], onDelete: SetNull)
@@ -57,6 +59,9 @@ model Agenda {
   // externalId de la agenda de otro periodo de la que esta es copia provisional (ej. la 2027
   // copiada de la 2026 mientras llega la planilla nueva). Null = programación propia del periodo.
   copiedFrom      String?
+  // Programación de la unidad a la que pertenece la agenda: una unidad puede tener la médica y
+  // la de enfermería, cada una con su propia jefatura.
+  programa        String             @default("MEDICA")
   validFrom      DateTime?
   validTo         DateTime?
   status          String
@@ -106,6 +111,10 @@ model AgendaProfessional {
   // (Agenda.serviceSpecialty). Existe para agendas que agrupan varias especialidades por
   // dispositivo, ej. CESAM con psiquiatría adulto e infanto-juvenil en una sola agenda.
   specialtyCatalog String?
+  // Contrato de Dotación al que corresponde esta programación, cuando la persona tiene más de
+  // uno (ej. 22 h en una unidad y 11 h en otra): "DISPOSITIVO|CORRELATIVO|LEY". Null = sus horas
+  // se reparten entre sus contratos por correlativo.
+  hrContrato String?
   sortOrder  Int          @default(0)
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
@@ -139,6 +148,9 @@ model AgendaBlock {
   box             String?
   observations    String?
   isShift         Boolean            @default(false)
+  // Contrato al que se imputa la actividad: "LEY 15.076" (turno) o null = jornada (Ley 19.664 u
+  // otra ley de jornada). Define a qué contrato van las horas en RRHH y el resumen ministerial.
+  ley             String?
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   agenda          Agenda             @relation(fields: [agendaId], references: [id], onDelete: Cascade)
@@ -327,9 +339,12 @@ model ShiftRotationOverride {
 // Profesionales con cargo directivo (marcados a mano en la nómina de RRHH): todas sus horas de
 // contrato que no estén en una agenda se consideran Gestión Organizacional (Administrativo/Jefatura).
 // Por RUT, así sobrevive a cada nueva carga de Dotación (que reemplaza HrContract completo).
+// tipo: DIRECTIVO (Gestión Organizacional) o NO_CLINICO (profesional en una unidad no clínica:
+// sus horas sin agenda son actividades administrativas).
 model HrDirectivo {
   rut       String   @id
   cargo     String
+  tipo      String   @default("DIRECTIVO")
   createdBy String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

@@ -32,6 +32,19 @@ export function normalizeAgendaPayload(rawAgenda) {
   };
 }
 
+// Ley del bloque: solo se distingue la 15.076 (turno); cualquier otro valor = jornada (null).
+export const LEY_TURNO = 'LEY 15.076';
+export function normalizarLeyBloque(valor) {
+  return /15\.?076/.test(String(valor ?? '')) ? LEY_TURNO : null;
+}
+
+// Programaciones de una unidad: la médica (por defecto) y la de enfermería, con jefaturas propias.
+export const PROGRAMAS = ['MEDICA', 'ENFERMERIA'];
+export function normalizarPrograma(valor) {
+  const v = String(valor ?? '').trim().toUpperCase();
+  return PROGRAMAS.includes(v) ? v : null;
+}
+
 export function serializeAgenda(record) {
   const professionals = [...record.professionals]
     .sort((a, b) => a.sortOrder - b.sortOrder)
@@ -44,6 +57,7 @@ export function serializeAgenda(record) {
       tieneTurno: professional.hasTurno,
       rut: professional.rut,
       especialidad: professional.specialtyCatalog ?? null,
+      contrato: professional.hrContrato ?? null,
     }));
 
   const professionalIdMap = new Map(
@@ -76,6 +90,7 @@ export function serializeAgenda(record) {
       box: block.box,
       observaciones: block.observations,
       esTurno: block.isShift,
+      ley: block.ley ?? null,
     }));
 
   return {
@@ -83,9 +98,12 @@ export function serializeAgenda(record) {
     servicio: record.serviceName,
     servicioId: record.serviceId,
     jefe: record.chiefName,
+    // Sin jefe de servicio a cargo en la plataforma: la arma y la envía el referente.
+    sinJefeAsignado: !record.chiefUserId,
     mes: record.monthLabel,
     periodo: record.planningPeriod,
     copiaDe: record.copiedFrom ?? null,
+    programa: record.programa || 'MEDICA',
     vigenciaDesde: record.validFrom ? record.validFrom.toISOString().slice(0, 10) : null,
     vigenciaHasta: record.validTo ? record.validTo.toISOString().slice(0, 10) : null,
     estado: record.status,
@@ -125,6 +143,7 @@ export function resolvePlanningPeriod(agenda) {
 export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
   const service = await ensureServiceByName(prismaOrTx, agenda.servicio, agenda.jefe);
   const planningPeriod = resolvePlanningPeriod(agenda);
+  const programa = normalizarPrograma(agenda.programa);
 
   const agendaRecord = existingId
     ? await prismaOrTx.agenda.update({
@@ -136,6 +155,7 @@ export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
           chiefName: agenda.jefe,
           monthLabel: agenda.mes,
           ...(planningPeriod ? { planningPeriod } : {}),
+          ...(programa ? { programa } : {}),
           validFrom: agenda.vigenciaDesde ? new Date(agenda.vigenciaDesde) : null,
           validTo: agenda.vigenciaHasta ? new Date(agenda.vigenciaHasta) : null,
           status: agenda.estado,
@@ -161,6 +181,7 @@ export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
           chiefName: agenda.jefe,
           monthLabel: agenda.mes,
           ...(planningPeriod ? { planningPeriod } : {}),
+          ...(programa ? { programa } : {}),
           validFrom: agenda.vigenciaDesde ? new Date(agenda.vigenciaDesde) : null,
           validTo: agenda.vigenciaHasta ? new Date(agenda.vigenciaHasta) : null,
           status: agenda.estado,
@@ -209,6 +230,7 @@ export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
         isShiftOnly: Boolean(professional.esSoloTurno ?? false),
         rut: professional.rut ?? null,
         specialtyCatalog: professional.especialidad || null,
+        hrContrato: professional.contrato || null,
         sortOrder: index,
       };
     });
@@ -233,6 +255,7 @@ export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
       box: block.box ?? null,
       observations: block.observaciones ?? null,
       isShift: Boolean(block.esTurno ?? false),
+      ley: normalizarLeyBloque(block.ley),
     }));
   if (blocksData.length > 0) {
     await prismaOrTx.agendaBlock.createMany({ data: blocksData });

@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Programación — __TITULO__</title>
+<style>
+  :root {
+    --brand: #4C7C74; --brand-soft: #EBF5F2; --ink: #1E293B; --muted: #64748B; --line: #E2E8F0; --bg-soft: #F8FAFC;
+    --err: #9B2C2C; --err-soft: #FDECEC; --turno: #B6522F; --turno-soft: #FBEEE8; --ley: #7A5CC7; --ley-soft: #F0EBFA;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; color: var(--ink); background: #fff; font: 12px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  button { font: inherit; cursor: pointer; }
+  input, select { font: inherit; color: inherit; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+  .barra { border-bottom: 1px solid var(--line); padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+  .barra .titulo { font-size: 15px; font-weight: 600; color: #1E293B; }
+  .barra .sub { font-size: 12px; color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .pill.off { color: #8A5A00; background: #FDF3DC; }
+  .pill.err { color: var(--err); background: var(--err-soft); border: none; }
+  .btn { font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: #475569; display: inline-flex; align-items: center; gap: 6px; }
+  .btn:hover { background: var(--bg-soft); }
+  .btn.prim { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .btn.prim:hover { background: #3F6A63; }
+  .link { background: none; border: none; padding: 0; color: var(--brand); font-size: 12px; }
+  .link:hover { text-decoration: underline; }
+  .link.rojo { color: var(--turno); }
+  .link.gris { color: var(--muted); text-decoration: underline; }
+  .cuerpo { flex: 1; display: flex; overflow: hidden; }
+  .lateral { width: 200px; flex-shrink: 0; border-right: 1px solid var(--line); overflow-y: auto; padding: 8px 0; }
+  .nav { width: 100%; text-align: left; background: none; border: none; border-left: 2px solid transparent; padding: 8px 12px; color: var(--muted); display: block; }
+  .nav:hover { background: var(--bg-soft); }
+  .nav.activo { background: var(--brand-soft); border-left-color: var(--brand); color: var(--ink); }
+  .nav .n { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav.activo .n { font-weight: 600; }
+  .nav .t { font-size: 10px; color: #94A3B8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav .t .esp { color: var(--brand); }
+  .nav .t .topes { color: #DC2626; font-weight: 600; }
+  .seccion { padding: 10px 12px 6px; font-size: 10px; font-weight: 600; color: #94A3B8; text-transform: uppercase; letter-spacing: .04em; border-top: 1px solid #F1F5F9; margin-top: 4px; }
+  .mini { font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 999px; margin-left: 4px; vertical-align: middle; }
+  .mini.turno { color: var(--turno); background: var(--turno-soft); }
+  .principal { flex: 1; overflow: auto; padding: 16px 20px 40px; }
+  .cab-prof { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .cab-prof .nom { font-size: 14px; font-weight: 600; }
+  .cab-prof .nom span { font-size: 12px; font-weight: 400; color: #94A3B8; }
+  .filtros { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .filtros select, .filtros input { font-size: 12px; border: 1px solid #CBD5E1; border-radius: 8px; padding: 5px 8px; background: #fff; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; margin-bottom: 10px; }
+  .chips .lbl { font-size: 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; align-self: center; margin-right: 4px; }
+  .chip-dia { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 4px 8px; text-align: left; min-width: 62px; }
+  .chip-dia:hover { background: var(--bg-soft); }
+  .chip-dia.sel { border-color: var(--brand); background: var(--brand-soft); }
+  .chip-dia.vacio { background: #FBFCFD; border-color: #F1F5F9; }
+  .chip-dia .d { font-size: 10px; color: var(--muted); }
+  .chip-dia .h { font-size: 12px; font-weight: 600; }
+  .chip-dia.vacio .d, .chip-dia.vacio .h { color: #CBD5E1; }
+  .chip-dia .tu { font-size: 9px; font-weight: 600; color: var(--turno); }
+  .chip-dia.sem { background: var(--bg-soft); }
+  .aviso-topes { border: 1px solid #F2C4C4; background: var(--err-soft); color: var(--err); border-radius: 8px; padding: 8px 12px; font-size: 11px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .tabla { border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; background: #fff; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  thead { background: var(--bg-soft); color: var(--muted); white-space: nowrap; }
+  th { text-align: left; font-weight: 500; padding: 8px 10px; }
+  th.der, td.der { text-align: right; }
+  th.cen, td.cen { text-align: center; }
+  tbody tr { border-top: 1px solid #F1F5F9; }
+  tbody tr:hover { background: rgba(248,250,252,.6); }
+  td { padding: 4px 4px; vertical-align: middle; }
+  td .ed { font-size: 12px; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 4px 4px; width: 100%; }
+  td .ed:hover { border-color: #E2E8F0; }
+  td .ed:focus { outline: none; background: #fff; border-color: var(--brand); }
+  td .ed.hora { width: 82px; }
+  td .ed.box { width: 64px; }
+  td .ed.num { width: 56px; text-align: right; }
+  tr.tope { background: var(--err-soft) !important; box-shadow: inset 3px 0 0 #DC2626; }
+  tr.turno { background: #FDF6EC; }
+  tr.subtotal { background: rgba(248,250,252,.8); border-top: 1px solid var(--line); }
+  tr.subtotal td { padding: 4px 10px; font-size: 11px; color: var(--muted); }
+  tr.subtotal b { color: #334155; }
+  .ico-tope { color: #DC2626; cursor: help; margin-right: 2px; }
+  .borrar { width: 18px; height: 18px; border-radius: 999px; border: 1.5px solid #F2B8B8; color: #DC2626; background: #fff; font-size: 11px; line-height: 14px; padding: 0; }
+  .borrar:hover { background: var(--err-soft); }
+  .na { color: #94A3B8; font-size: 12px; padding: 4px; }
+  .agregar-fila { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .vacio { padding: 24px 10px; text-align: center; color: #94A3B8; font-style: italic; }
+  .resumen h2 { font-size: 14px; margin: 0 0 4px; }
+  .resumen .kpis { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+  .kpi { border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; min-width: 130px; }
+  .kpi .v { font-size: 18px; font-weight: 600; }
+  .kpi .l { font-size: 11px; color: var(--muted); }
+  dialog { border: none; border-radius: 16px; padding: 0; width: min(420px, calc(100vw - 32px)); box-shadow: 0 20px 50px rgba(15,23,42,.3); }
+  dialog::backdrop { background: rgba(30,46,51,.45); }
+  dialog form { padding: 18px; display: grid; gap: 10px; }
+  dialog h3 { margin: 0; font-size: 14px; }
+  dialog label { font-size: 12px; font-weight: 500; color: #475569; display: block; }
+  dialog input[type=text], dialog select { width: 100%; margin-top: 3px; border: 1px solid #CBD5E1; border-radius: 8px; padding: 6px 8px; font-size: 13px; }
+  dialog .acciones { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  .nota { font-size: 11px; color: var(--muted); }
+  /* Resumen general (réplica de la plataforma) */
+  .resumen > * + * { margin-top: 0; }
+  .barra-res { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .resumen > .barra-res { margin-bottom: 16px; }
+  .pild { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid #CBD5E1; background: #fff; color: var(--muted); }
+  .pild.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .sel-btn { font-size: 12px; border: 1px solid #CBD5E1; border-radius: 8px; padding: 5px 10px; background: #fff; color: #475569; }
+  .sel-btn.on { border-color: var(--brand); background: var(--brand-soft); color: #2F6C5D; font-weight: 500; }
+  .desplegable { position: relative; }
+  .menu { position: absolute; left: 0; top: 34px; z-index: 30; min-width: 260px; max-height: 340px; overflow-y: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 30px rgba(15,23,42,.15); padding: 6px; }
+  .menu label { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 12px; border-radius: 6px; cursor: pointer; }
+  .menu label:hover { background: var(--bg-soft); }
+  .menu-pie { display: flex; justify-content: space-between; border-top: 1px solid #F1F5F9; margin-top: 4px; padding: 6px 8px 2px; }
+  .kpis5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .kpis5 .kpi { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .kpis5 .kpi .l { font-size: 11px; color: var(--muted); }
+  .kpis5 .kpi .v { font-size: 20px; font-weight: 600; margin-top: 2px; color: #1E293B; }
+  .tit { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 8px; }
+  .tit-s { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+  .caja { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 20px; }
+  .panel-prof .caja { margin-bottom: 0; }
+  .g-proc { display: grid; grid-template-columns: 34px 1fr; grid-template-rows: 1fr 30px; }
+  .g-ejey { position: relative; margin-top: 20px; }
+  .g-ejey span { position: absolute; right: 6px; transform: translateY(50%); font-size: 10px; color: #64748B; }
+  .g-area { position: relative; margin-top: 20px; display: flex; align-items: flex-end; justify-content: space-around; border-left: 1px solid #CBD5E1; border-bottom: 1px solid #CBD5E1; }
+  .g-linea { position: absolute; left: 0; right: 0; border-top: 1px dashed #EEE; }
+  .g-col { position: relative; flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; }
+  .g-barra { width: 70%; max-width: 160px; background: #4C7C74; border-radius: 4px 4px 0 0; position: relative; min-height: 0; }
+  .g-barra span { position: absolute; top: -16px; left: 0; right: 0; text-align: center; font-size: 9px; color: #475569; }
+  .g-ejex { grid-column: 2; display: flex; justify-content: space-around; }
+  .g-ejex span { flex: 1; text-align: center; font-size: 9px; color: #64748B; padding-top: 4px; }
+  .cab-graf { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .cuenta { font-size: 10px; font-weight: 600; color: var(--muted); background: #F1F5F9; padding: 1px 6px; border-radius: 999px; }
+  .seg { display: inline-flex; border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; }
+  .seg button { border: none; background: #fff; color: #475569; font-size: 11px; padding: 4px 10px; }
+  .seg button.on { background: var(--brand); color: #fff; font-weight: 500; }
+  .buscar { font-size: 12px; border: 1px solid #CBD5E1; border-radius: 8px; padding: 5px 10px; width: 290px; max-width: 100%; }
+  .chip-sel { font-size: 11px; color: #2F6C5D; background: var(--brand-soft); border-radius: 999px; padding: 2px 8px; font-weight: 500; }
+  .hbar { display: grid; grid-template-columns: minmax(140px, 300px) 1fr; gap: 10px; align-items: center; padding: 3px 4px; border-radius: 6px; cursor: pointer; }
+  .hbar:hover { background: var(--bg-soft); }
+  .hbar.on { background: var(--brand-soft); }
+  .hbar.tenue { opacity: .45; }
+  .hbar-l { font-size: 11px; color: #334155; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hbar-t { display: flex; align-items: center; gap: 6px; }
+  .hbar-b { height: 16px; border-radius: 0 4px 4px 0; min-width: 2px; }
+  .hbar-t span { font-size: 10px; color: #475569; white-space: nowrap; }
+  .leyenda-proc { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; font-size: 11px; color: var(--muted); align-items: center; }
+  .leyenda-proc i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  .prof-layout { display: flex; flex-direction: column; gap: 20px; }
+  .prof-main { flex: 1; min-width: 0; }
+  .panel-prof { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-items: start; }
+  .fila-prod { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); padding: 3px 0; }
+  .fila-prod b { font-weight: 500; color: #334155; }
+  .solo-print { display: none; }
+  @media (min-width: 1536px) { .prof-layout { flex-direction: row; align-items: flex-start; } .panel-prof { width: 288px; flex-shrink: 0; grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .kpis5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media print { .no-print, .menu { display: none !important; } .solo-print { display: block; } .caja, .tabla { break-inside: avoid; } }
+  .banda { background: #FDF3DC; color: #8A5A00; font-size: 11.5px; padding: 6px 20px; border-bottom: 1px solid #F5E3B5; }
+  @media (max-width: 760px) { .lateral { width: 140px; } .principal { padding: 12px; } }
+  @media print { .barra, .lateral, .banda, .filtros, .agregar-fila, .borrar, .chips button.sel { display: none !important; } .app { height: auto; } .cuerpo { overflow: visible; } .principal { overflow: visible; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="barra">
+    <div>
+      <div class="titulo">Programación — <span id="tTitulo"></span></div>
+      <div class="sub"><span id="tSub"></span> <span class="pill off">Sin conexión</span> <span id="tTopes"></span></div>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center">
+      <span class="nota" id="tGuardado"></span>
+      <button class="btn prim" id="btnGuardar" title="Guarda los cambios dentro de este mismo archivo (Ctrl+S)">Guardar</button>
+    </div>
+  </div>
+  <div class="banda" id="banda"></div>
+  <div class="cuerpo">
+    <nav class="lateral" id="lateral"></nav>
+    <main class="principal" id="principal"></main>
+  </div>
+</div>
+
+<dialog id="dlgProf">
+  <form method="dialog" id="formProf">
+    <h3 id="dlgProfTitulo">Profesional</h3>
+    <label>Nombre<input type="text" name="nombre" required></label>
+    <label>Tipo de profesional<select name="tipo" required></select></label>
+    <label>RUT <span class="nota">(sin puntos, con guion)</span><input type="text" name="rut" placeholder="12345678-9"></label>
+    <label>Especialidad <span class="nota">(si es distinta a la del servicio)</span><select name="especialidad"></select></label>
+    <label style="display:flex; gap:6px; align-items:center"><input type="checkbox" name="tieneTurno"> Hace turno</label>
+    <div class="acciones"><button class="btn" value="cancelar" formnovalidate>Cancelar</button><button class="btn prim" value="ok">Guardar</button></div>
+  </form>
+</dialog>
+
+<script id="datos-agenda" type="application/json">__DATOS__</script>
+<script>
+'use strict';
+// La agenda viaja dentro del propio archivo: al guardar se reescribe este bloque de datos.
+const DATOS = JSON.parse(document.getElementById('datos-agenda').textContent);
+const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const DIAS_TURNO = [...DIAS, 'Domingo'];
+const PROCESOS_CAT = ['Ambulatorio', 'Hospitalizado', 'Quirúrgico', 'Urgencia'];
+const COLOR_PROCESO = { Ambulatorio: '#3B6FA0', Hospitalizado: '#0F6E56', 'Quirúrgico': '#7A5CC7', Urgencia: '#B6522F' };
+const LEY_15076 = 'LEY 15.076';
+const CLAVE_LS = `agenda-offline-${DATOS.base.externalId}-${DATOS.base.generado}`;
+const esMedico = (tipo) => /M[EÉ]DICO/i.test(tipo || '');
+const uid = (p) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const hhmm = (min) => { const m = ((min % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+const aMin = (v) => { const m = /^(\d{1,2}):(\d{2})$/.exec(v || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+const fmtH = (h) => `${(Math.round(h * 10) / 10).toLocaleString('es-CL')} h`;
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const $ = (id) => document.getElementById(id);
+
+// ---------- Estado ----------
+let agenda = JSON.parse(JSON.stringify(DATOS.agenda));
+let activoId = agenda.profesionales[0]?.id || '__resumen__';
+const filtros = { dia: 'todos', proceso: 'todos', prestacion: 'todos', box: 'todos', busqueda: '', soloTopes: false };
+// cambios = total de ediciones (incluye las ya guardadas en el archivo); sinGuardar = pendientes.
+let cambios = DATOS.trabajo?.cambios || 0;
+let sinGuardar = 0;
+let ultimoGuardado = DATOS.trabajo?.guardadoTexto || null;
+let recuperado = false;
+// Respaldo automático en el navegador por si se cierra sin guardar: se usa solo si es más
+// reciente que lo guardado dentro del archivo.
+try {
+  const r = JSON.parse(localStorage.getItem(CLAVE_LS) || 'null');
+  if (r && r.momento > (DATOS.trabajo?.guardado || 0) && r.sinGuardar > 0) {
+    agenda.profesionales = r.profesionales; agenda.bloquesProf = r.bloquesProf; cambios = r.cambios; sinGuardar = r.sinGuardar; recuperado = true;
+    activoId = agenda.profesionales[0]?.id || '__resumen__';
+  }
+} catch { /* sin almacenamiento */ }
+function guardar() {
+  cambios++; sinGuardar++;
+  try { localStorage.setItem(CLAVE_LS, JSON.stringify({ profesionales: agenda.profesionales, bloquesProf: agenda.bloquesProf, cambios, sinGuardar, momento: Date.now() })); } catch { /* sin almacenamiento */ }
+  pintarBarra();
+}
+
+// ---------- Guardar en el mismo archivo ----------
+let FUENTE = null; // la página tal como se abrió, con un marcador en el lugar de los datos
+let manejadorArchivo = null; // Chrome/Edge: archivo elegido al guardar la primera vez
+function capturarFuente() {
+  const el = document.getElementById('datos-agenda');
+  const original = el.textContent;
+  el.textContent = '__DATOS_TRABAJO__';
+  FUENTE = `<!doctype html>\n${document.documentElement.outerHTML}`;
+  el.textContent = original;
+}
+function htmlConCambios() {
+  const ahora = new Date();
+  const datos = {
+    ...DATOS,
+    agenda: { ...DATOS.agenda, profesionales: agenda.profesionales, bloquesProf: agenda.bloquesProf },
+    trabajo: { cambios, guardado: ahora.getTime(), guardadoTexto: ahora.toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) },
+  };
+  return { html: FUENTE.replace('__DATOS_TRABAJO__', () => JSON.stringify(datos).replace(/</g, '\\u003c')), texto: datos.trabajo.guardadoTexto };
+}
+const nombreArchivo = () => `Agenda ${agenda.periodo} - ${agenda.servicio}.html`.replace(/[\\/:*?"<>|]/g, '-');
+async function guardarArchivo() {
+  const { html, texto } = htmlConCambios();
+  try {
+    if (window.showSaveFilePicker) {
+      if (!manejadorArchivo) {
+        manejadorArchivo = await window.showSaveFilePicker({ suggestedName: nombreArchivo(), types: [{ description: 'Agenda (HTML)', accept: { 'text/html': ['.html'] } }] });
+      }
+      const w = await manejadorArchivo.createWritable();
+      await w.write(new Blob([html], { type: 'text/html' }));
+      await w.close();
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+      a.download = nombreArchivo();
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') return; // canceló el diálogo
+    alert(`No se pudo guardar: ${err.message}`);
+    return;
+  }
+  sinGuardar = 0; ultimoGuardado = texto;
+  try { localStorage.removeItem(CLAVE_LS); } catch { /* sin almacenamiento */ }
+  pintarBarra();
+}
+
+// Catálogo del tipo de profesional, filtrado por la especialidad del servicio y la propia.
+function opcionesPara(p) {
+  const lista = DATOS.catalogo[p.tipo] || [];
+  const esps = new Set(['No Aplica', DATOS.especialidadServicio, p.especialidad].filter(Boolean));
+  const vistos = new Set();
+  return lista.filter((o) => (!o[4] || o[4].some((e) => esps.has(e))) && !vistos.has(`${o[0]}|${o[1]}`) && vistos.add(`${o[0]}|${o[1]}`))
+    .map((o) => ({ proceso: o[0], actividad: o[1], clinica: !!o[2], tieneRendimiento: !!o[3] }));
+}
+
+function detectarTopes(bloques) {
+  const topes = new Map(); const grupos = new Map();
+  bloques.forEach((b) => { if (!b.duracionMin || b.duracionMin <= 0) return; const k = `${b.profesionalId}|${b.dia}`; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(b); });
+  grupos.forEach((lista) => {
+    lista.sort((a, b) => a.inicioMin - b.inicioMin);
+    for (let i = 0; i < lista.length; i++) {
+      const a = lista[i]; const finA = a.inicioMin + a.duracionMin;
+      for (let j = i + 1; j < lista.length && lista[j].inicioMin < finA; j++) {
+        const b = lista[j]; if (a.esTurno && b.esTurno) continue;
+        if (!topes.has(a.id)) topes.set(a.id, []); if (!topes.has(b.id)) topes.set(b.id, []);
+        topes.get(a.id).push(b); topes.get(b.id).push(a);
+      }
+    }
+  });
+  return topes;
+}
+const describirTopes = (l) => l.map((o) => `${hhmm(o.inicioMin)}–${hhmm(o.inicioMin + o.duracionMin)} ${o.actividad || (o.esTurno ? 'Turno' : 'sin prestación')}`).join(' · ');
+
+// ---------- Pintado ----------
+function pintarBarra() {
+  $('tTitulo').textContent = agenda.servicio;
+  $('tSub').textContent = `${agenda.mes} · v${agenda.version}`;
+  const topes = detectarTopes(agenda.bloquesProf);
+  const profs = new Set(agenda.bloquesProf.filter((b) => topes.has(b.id)).map((b) => b.profesionalId));
+  $('tTopes').innerHTML = topes.size ? `<button class="pill err" id="irTopes">⚠ ${topes.size} bloques superpuestos en ${profs.size} profesional${profs.size === 1 ? '' : 'es'}</button>` : '';
+  const t = $('tGuardado');
+  t.innerHTML = sinGuardar
+    ? `<span style="color:#B45309;font-weight:600">● ${sinGuardar} cambio${sinGuardar === 1 ? '' : 's'} sin guardar</span>`
+    : ultimoGuardado ? `✓ Guardado ${esc(ultimoGuardado)}` : '';
+}
+function pintarBanda() {
+  $('banda').innerHTML = `Agenda descargada de la plataforma el ${esc(DATOS.base.generadoTexto.replace(/\.$/, ''))}. Programe aquí sin conexión y presione <b>Guardar</b> (o Ctrl+S): los cambios quedan dentro de este mismo archivo. Al terminar, envíe este archivo al referente de programación.${recuperado ? ' <b>Se recuperaron cambios que no alcanzaron a guardarse;</b> presione Guardar para conservarlos.' : ''}`;
+}
+
+function pintarLateral() {
+  const topes = detectarTopes(agenda.bloquesProf);
+  const porProf = new Map();
+  agenda.bloquesProf.forEach((b) => { if (topes.has(b.id)) porProf.set(b.profesionalId, (porProf.get(b.profesionalId) || 0) + 1); });
+  $('lateral').innerHTML = `
+    <button class="nav${activoId === '__resumen__' ? ' activo' : ''}" data-ir="__resumen__"><div class="n">▤ Resumen general</div></button>
+    <div class="seccion">Profesionales</div>
+    ${agenda.profesionales.map((p) => `<button class="nav${p.id === activoId ? ' activo' : ''}" data-ir="${esc(p.id)}">
+      <div class="n">${esc(p.nombre)}${p.esSoloTurno ? '<span class="mini turno">Solo turno</span>' : p.tieneTurno ? '<span class="mini turno">Turno</span>' : ''}</div>
+      <div class="t">${esc(p.tipo || 'Sin tipo')}${p.especialidad && p.especialidad !== DATOS.especialidadServicio ? ` <span class="esp">· ${esc(p.especialidad)}</span>` : ''}${porProf.has(p.id) ? ` <span class="topes">· ${porProf.get(p.id)} superpuestos</span>` : ''}</div>
+    </button>`).join('')}
+    <div style="padding:8px 12px"><button class="link" data-accion="nuevo-prof">+ Agregar profesional</button></div>`;
+}
+
+function pintarPrincipal() {
+  if (activoId === '__resumen__') return pintarResumen();
+  const p = agenda.profesionales.find((x) => x.id === activoId);
+  if (!p) { activoId = '__resumen__'; return pintarResumen(); }
+  const bloques = agenda.bloquesProf.filter((b) => b.profesionalId === p.id);
+  const opciones = opcionesPara(p);
+  const conLey = esMedico(p.tipo);
+  const nCols = 11 + (conLey ? 1 : 0);
+  const topes = detectarTopes(bloques);
+  const f = filtros;
+  const filtroActivo = f.dia !== 'todos' || f.proceso !== 'todos' || f.prestacion !== 'todos' || f.box !== 'todos' || f.busqueda.trim() || f.soloTopes;
+  const filas = bloques.slice().sort((a, b) => DIAS_TURNO.indexOf(a.dia) - DIAS_TURNO.indexOf(b.dia) || a.inicioMin - b.inicioMin)
+    .filter((b) => f.dia === 'todos' || b.dia === f.dia).filter((b) => f.proceso === 'todos' || b.proceso === f.proceso)
+    .filter((b) => f.prestacion === 'todos' || b.actividad === f.prestacion).filter((b) => f.box === 'todos' || b.box === f.box)
+    .filter((b) => !f.soloTopes || topes.has(b.id)).filter((b) => !f.busqueda.trim() || (b.observaciones || '').toLowerCase().includes(f.busqueda.trim().toLowerCase()));
+  const horasPorDia = (lista) => { const m = {}; lista.forEach((b) => { m[b.dia] ||= { jornada: 0, turno: 0 }; m[b.dia][b.esTurno ? 'turno' : 'jornada'] += b.duracionMin / 60; }); return m; };
+  const hTodas = horasPorDia(bloques); const hVis = horasPorDia(filas);
+  const diasSemana = [...DIAS, ...Object.keys(hTodas).filter((d) => !DIAS.includes(d))];
+  const uniq = (arr) => [...new Set(arr.filter(Boolean))].sort();
+  const sel = (nombre, todos, lista, actual) => `<select data-filtro="${nombre}"><option value="todos">${todos}</option>${lista.map((v) => `<option${v === actual ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  const procesosOrden = [...PROCESOS_CAT.filter((x) => opciones.some((o) => o.proceso === x)), ...uniq(opciones.map((o) => o.proceso)).filter((x) => !PROCESOS_CAT.includes(x))];
+
+  let cuerpo = '';
+  filas.forEach((b, idx) => {
+    const ultima = idx === filas.length - 1 || filas[idx + 1].dia !== b.dia;
+    const cupos = b.tieneRendimiento ? Math.round((b.rendimiento || 0) * (b.duracionMin / 60)) : null;
+    const minCupo = cupos ? Math.round((b.duracionMin / cupos) * 10) / 10 : null;
+    const choques = topes.get(b.id);
+    const color = b.proceso ? COLOR_PROCESO[b.proceso] || '#334155' : '#94a3b8';
+    const enCatalogo = opciones.some((o) => o.proceso === b.proceso && o.actividad === b.actividad);
+    const procesosValidos = uniq(opciones.filter((o) => o.actividad === b.actividad).map((o) => o.proceso));
+    cuerpo += `<tr data-b="${esc(b.id)}" class="${choques ? 'tope' : b.esTurno ? 'turno' : ''}">
+      <td>${choques ? `<span class="ico-tope" title="Se superpone con: ${esc(describirTopes(choques))}">⚠</span>` : ''}<select class="ed" style="width:auto;min-width:84px" data-c="dia">${(b.esTurno || b.dia === 'Domingo' ? DIAS_TURNO : DIAS).map((d) => `<option${d === b.dia ? ' selected' : ''}>${d}</option>`).join('')}</select></td>
+      <td><input class="ed hora" type="time" data-c="inicio" value="${hhmm(b.inicioMin)}"></td>
+      <td><input class="ed hora" type="time" data-c="fin" value="${hhmm(b.inicioMin + b.duracionMin)}">${b.inicioMin + b.duracionMin > 1440 ? '<span class="tu" style="font-size:9px;color:var(--turno);font-weight:600" title="Termina al día siguiente">+1d</span>' : ''}</td>
+      <td><select class="ed" style="min-width:190px;color:${color}" data-c="prestacion" title="${esc(b.actividad)}">
+        ${!b.proceso ? `<option value="">${b.esTurno ? 'Turno (sin prestación)' : '— Selecciona prestación —'}</option>` : ''}
+        ${b.proceso && b.actividad && !enCatalogo ? `<option value="${esc(`${b.proceso}|||${b.actividad}`)}" selected>${esc(b.actividad)}</option>` : ''}
+        ${procesosOrden.map((pr) => `<optgroup label="${esc(pr)}">${opciones.filter((o) => o.proceso === pr).map((o) => `<option value="${esc(`${o.proceso}|||${o.actividad}`)}"${o.proceso === b.proceso && o.actividad === b.actividad ? ' selected' : ''}>${esc(o.actividad)}</option>`).join('')}</optgroup>`).join('')}
+      </select></td>
+      <td>${b.actividad && procesosValidos.length ? `<select class="ed" style="color:${color};min-width:118px" data-c="proceso">${procesosValidos.map((x) => `<option${x === b.proceso ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>` : '<div class="na">—</div>'}</td>
+      <td><input class="ed box" data-c="box" value="${esc(b.box || '')}" placeholder="—"></td>
+      <td class="der">${b.tieneRendimiento ? `<input class="ed num" type="number" min="0" step="1" data-c="cupos" value="${cupos ?? 0}">` : '<span class="na">N/A</span>'}</td>
+      <td class="der" style="color:#475569">${minCupo === null ? '—' : `${minCupo} min`}</td>
+      <td><input class="ed" style="min-width:140px" data-c="obs" value="${esc(b.observaciones || '')}" placeholder="—"></td>
+      ${conLey ? `<td><select class="ed" style="width:auto" data-c="ley" title="Contrato al que se imputa la actividad"><option value=""${b.ley === LEY_15076 ? '' : ' selected'}>19.664 jornada</option><option value="${LEY_15076}"${b.ley === LEY_15076 ? ' selected' : ''}>15.076 turno</option></select></td>` : ''}
+      <td class="cen"><input type="checkbox" data-c="turno" ${b.esTurno ? 'checked' : ''} title="Bloque de turno"></td>
+      <td class="cen"><button class="borrar" data-accion="borrar" title="Eliminar fila">✕</button></td>
+    </tr>`;
+    if (ultima) {
+      const hd = hVis[b.dia] || { jornada: 0, turno: 0 };
+      cuerpo += `<tr class="subtotal"><td colspan="${nCols}">${filtroActivo ? 'Subtotal' : 'Total'} ${b.dia}: <b>${fmtH(hd.jornada)}</b> de jornada${hd.turno ? ` <span style="color:var(--turno)">· ${fmtH(hd.turno)} de turno</span>` : ''} <button class="link" style="margin-left:8px;font-size:11px" data-accion="agregar-dia" data-dia="${b.dia}">+ fila en ${b.dia}</button></td></tr>`;
+    }
+  });
+
+  $('principal').innerHTML = `<div class="prof-layout"><div class="prof-main">
+    <div class="cab-prof">
+      <div class="nom">${esc(p.nombre)} <span>· ${esc(p.tipo || 'Sin tipo')}${p.rut ? ` · RUT ${esc(p.rut)}` : ''}${p.especialidad ? ` · ${esc(p.especialidad)}` : ''}</span></div>
+      <div style="display:flex; gap:12px"><button class="link" data-accion="editar-prof">Editar profesional</button><button class="link gris" data-accion="limpiar">Comenzar en blanco</button><button class="link rojo" data-accion="eliminar-prof">Eliminar profesional</button></div>
+    </div>
+    <div class="filtros">
+      ${sel('dia', 'Todos los días', DIAS_TURNO.filter((d) => bloques.some((b) => b.dia === d)), f.dia)}
+      ${sel('proceso', 'Todos los procesos', uniq(bloques.map((b) => b.proceso)), f.proceso)}
+      ${sel('prestacion', 'Todas las prestaciones', uniq(bloques.map((b) => b.actividad)), f.prestacion)}
+      ${sel('box', 'Todos los box', uniq(bloques.map((b) => b.box)), f.box)}
+      <input data-filtro="busqueda" placeholder="Buscar en observaciones..." value="${esc(f.busqueda)}" style="width:200px">
+      ${filtroActivo ? '<button class="link" data-accion="limpiar-filtros">Limpiar filtros</button>' : ''}
+    </div>
+    ${bloques.length ? `<div class="chips"><span class="lbl">Horas por día</span>
+      ${diasSemana.map((d) => { const h = hTodas[d] || { jornada: 0, turno: 0 }; const v = !h.jornada && !h.turno; return `<button class="chip-dia${f.dia === d ? ' sel' : ''}${v ? ' vacio' : ''}" data-accion="dia" data-dia="${d}"><div class="d">${d.slice(0, 3)}</div><div class="h">${v ? '—' : fmtH(h.jornada)}</div>${h.turno ? `<div class="tu">+ ${fmtH(h.turno)} turno</div>` : ''}</button>`; }).join('')}
+      <div class="chip-dia sem"><div class="d">Semana</div><div class="h">${fmtH(Object.values(hTodas).reduce((s, h) => s + h.jornada, 0))}</div>${Object.values(hTodas).some((h) => h.turno) ? `<div class="tu">+ ${fmtH(Object.values(hTodas).reduce((s, h) => s + h.turno, 0))} turno</div>` : ''}</div>
+    </div>` : ''}
+    ${topes.size ? `<div class="aviso-topes"><span>⚠ <b>${topes.size} bloques se superponen</b> en el horario de este profesional (marcados en rojo). Revisa las horas de inicio y término.</span><button class="link" style="color:var(--err)" data-accion="solo-topes">${f.soloTopes ? 'Ver todos los bloques' : 'Ver solo los topes'}</button></div>` : ''}
+    ${opciones.length ? '' : `<div class="aviso-topes" style="background:#FDF3DC;border-color:#F5E3B5;color:#8A5A00">No hay prestaciones del catálogo para «${esc(p.tipo || 'sin tipo')}» en esta copia. Revise el tipo de profesional.</div>`}
+    <div class="tabla"><table>
+      <thead><tr><th>Día</th><th>Hora inicio</th><th>Hora término</th><th style="min-width:200px">Prestación</th><th>Proceso</th><th>Box</th><th class="der">Cupos</th><th class="der" title="Minutos por cupo">Min/cupo</th><th>Observaciones</th>${conLey ? '<th title="Contrato al que se imputa la actividad: Ley 19.664 (jornada) o Ley 15.076 (turno)">Ley</th>' : ''}<th class="cen">Turno</th><th class="cen">Borrar</th></tr></thead>
+      <tbody>${cuerpo || `<tr><td colspan="${nCols}" class="vacio">${filtroActivo ? 'Ningún bloque coincide con los filtros aplicados.' : 'Sin actividades cargadas. Use «+ Agregar fila».'}</td></tr>`}</tbody>
+    </table></div>
+    <div class="agregar-fila"><button class="btn prim" data-accion="agregar">+ Agregar fila</button><span class="nota">La fila nueva empieza donde termina la última del día. Las prestaciones son las del catálogo ministerial para ${esc(p.tipo || 'este tipo de profesional')}.</span></div>
+    </div>${panelProfesional(bloques)}</div>`;
+}
+
+// ---------- Cálculos del resumen (mismas fórmulas que la plataforma) ----------
+const DIAS_MAPA = DIAS; // Lunes a Sábado
+const HORA_INICIO_DIA = 8;
+const BLOQUES = (() => { const out = []; for (let t = 8 * 60; t < 20 * 60; t += 30) out.push(`${hhmm(t)}–${hhmm(t + 30)}`); return out; })();
+const capacidadPorBloque = (dia, b) => { const h = parseInt(b.slice(0, 2), 10); if (dia === 'Sábado') return h < 13 ? 3 : 0; if (h === 13) return 1; return 5; };
+const SEMANAS_POR_ANIO = 52;
+const AUSENTISMO_PCT = 15;
+const cuposBloque = (b) => (b.tieneRendimiento ? Math.round((b.rendimiento || 0) * (b.duracionMin / 60)) : 0);
+const esPresencial = (a) => !/tele/i.test(a || '');
+const esConsultaNueva = (a) => /nueva/i.test(a || '') && esPresencial(a);
+const esConsultaControl = (a) => /control/i.test(a || '') && esPresencial(a);
+const claveActividad = (a) => (a || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s*([()/])\s*/g, '$1').replace(/\s+/g, ' ').trim();
+const fmt1 = (v) => (Math.round((v || 0) * 10) / 10).toFixed(1);
+const formatoHoras = (v) => `${(Math.round((v || 0) * 10) / 10).toLocaleString('es-CL')} h`;
+function horasDesdeBloques(bloques) { const h = Object.fromEntries(PROCESOS_CAT.map((p) => [p, 0])); bloques.forEach((b) => { if (b.esTurno || !b.proceso) return; h[b.proceso] = (h[b.proceso] || 0) + b.duracionMin / 60; }); return h; }
+function recorrerCeldas(bloques, fn) {
+  bloques.forEach((b) => {
+    if (b.esTurno || !DIAS_MAPA.includes(b.dia)) return;
+    const ini = b.inicioMin; const fin = b.inicioMin + b.duracionMin;
+    BLOQUES.forEach((label, i) => { const cs = HORA_INICIO_DIA * 60 + i * 30; const ov = Math.min(fin, cs + 30) - Math.max(ini, cs); if (ov > 0) fn(b, label, ov); });
+  });
+}
+function distribucion(bloques) { const d = {}; DIAS_MAPA.forEach((x) => { d[x] = Object.fromEntries(BLOQUES.map((l) => [l, 0])); }); recorrerCeldas(bloques, (b, l, ov) => { d[b.dia][l] += ov / 60; }); return d; }
+function paralelos(bloques) { const s = {}; DIAS_MAPA.forEach((x) => { s[x] = Object.fromEntries(BLOQUES.map((l) => [l, new Set()])); }); recorrerCeldas(bloques, (b, l) => s[b.dia][l].add(b.profesionalId)); return s; }
+function horasPorActividadYProceso(bloques) {
+  const map = {};
+  bloques.forEach((b) => {
+    if (b.esTurno) return;
+    const k = claveActividad(b.actividad); const h = b.duracionMin / 60;
+    map[k] ||= { clave: k, horas: 0, procesos: {}, variantes: {} };
+    map[k].horas += h;
+    map[k].procesos[b.proceso || 'Sin proceso'] = (map[k].procesos[b.proceso || 'Sin proceso'] || 0) + h;
+    map[k].variantes[b.actividad] = (map[k].variantes[b.actividad] || 0) + h;
+  });
+  const mayor = (o) => Object.entries(o).sort((a, b) => b[1] - a[1])[0][0];
+  return Object.values(map).map((i) => ({ clave: i.clave, actividad: mayor(i.variantes), proceso: mayor(i.procesos), procesos: i.procesos, horas: Math.round(i.horas * 10) / 10 })).sort((a, b) => b.horas - a.horas);
+}
+function rendimientoPorPrestacion(bloques) {
+  const map = {};
+  bloques.forEach((b) => { if (!b.tieneRendimiento) return; const k = `${b.proceso}|||${b.actividad}`; map[k] ||= { proceso: b.proceso, actividad: b.actividad, horas: 0, cupos: 0 }; map[k].horas += b.duracionMin / 60; map[k].cupos += cuposBloque(b); });
+  return Object.values(map).map((i) => ({ ...i, horas: Math.round(i.horas * 10) / 10, rendimiento: i.horas > 0 ? Math.round((i.cupos / i.horas) * 100) / 100 : 0 })).sort((a, b) => b.horas - a.horas);
+}
+const heatColor = (pct) => { const c = Math.max(0, Math.min(pct, 130)); const l = 88 - (c / 130) * 48; return { bg: `hsl(${165 - (c / 130) * 165}, 62%, ${l}%)`, text: l < 62 ? '#FFFFFF' : '#1E2E33' }; };
+const heatColorOcupacion = (h) => `hsl(165, 45%, ${92 - Math.max(0, Math.min(1, h / 0.5)) * 50}%)`;
+
+// Barras verticales (horas por proceso), estilo del gráfico de la plataforma.
+function graficoProcesos(porProceso, total, alto = 200, etiquetas = true) {
+  const max = Math.max(1, ...porProceso.map((p) => p.horas));
+  // Intervalo "redondo" (1, 2, 2.5 o 5 × 10^n) para unas 4-5 marcas, como el eje de la plataforma.
+  const bruto = max / 4; const mag = 10 ** Math.floor(Math.log10(bruto));
+  const paso = [1, 2, 2.5, 5, 10].map((f) => f * mag).find((v) => v >= bruto);
+  const tope = Math.ceil(max / paso) * paso;
+  const lineas = []; for (let v = 0; v <= tope; v += paso) lineas.push(v);
+  const h = alto - 50;
+  return `<div class="g-proc" style="height:${alto}px">
+    <div class="g-ejey" style="height:${h}px">${lineas.map((v) => `<span style="bottom:${(v / tope) * 100}%">${v}</span>`).join('')}</div>
+    <div class="g-area" style="height:${h}px">
+      ${lineas.map((v) => `<div class="g-linea" style="bottom:${(v / tope) * 100}%"></div>`).join('')}
+      ${porProceso.map((p) => `<div class="g-col" title="${esc(p.proceso)}: ${fmt1(p.horas)} hrs"><div class="g-barra" style="height:${(p.horas / tope) * 100}%">${etiquetas && total > 0 ? `<span>${Math.round((p.horas / total) * 100)}%</span>` : ''}</div></div>`).join('')}
+    </div>
+    <div class="g-ejex">${porProceso.map((p) => `<span>${esc(p.proceso)}</span>`).join('')}</div>
+  </div>`;
+}
+
+const estadoResumen = { seleccion: [], selProf: [], becados: 'todos', tipos: [], profesional: 'todos', mostrar: 'top10', orden: 'horas', busqueda: '', abiertoTipos: false, abiertoProf: false, busquedaProf: '' };
+
+function pintarResumen() {
+  const R = estadoResumen;
+  const todos = agenda.profesionales;
+  const hayBecados = todos.some((p) => p.nivelFormacion);
+  const tipos = [...new Set(todos.map((p) => p.tipo || 'Sin tipo'))].sort();
+  const profesionales = todos.filter((p) => {
+    if (R.becados !== 'todos' && (R.becados === 'solo' ? !p.nivelFormacion : p.nivelFormacion)) return false;
+    if (R.tipos.length && !R.tipos.includes(p.tipo || 'Sin tipo')) return false;
+    if (R.profesional !== 'todos' && p.id !== R.profesional) return false;
+    return true;
+  });
+  const ids = new Set(profesionales.map((p) => p.id));
+  const bloques = agenda.bloquesProf.filter((b) => ids.has(b.profesionalId));
+  const horas = horasDesdeBloques(bloques);
+  const totalHrs = Object.values(horas).reduce((s, v) => s + v, 0);
+  const porProceso = PROCESOS_CAT.map((p) => ({ proceso: p, horas: horas[p] || 0 }));
+  const porTrazadora = horasPorActividadYProceso(bloques);
+  const bloquesPrest = R.seleccion.length ? bloques.filter((b) => R.seleccion.includes(claveActividad(b.actividad))) : bloques;
+  const horasProfMapa = new Map(); bloquesPrest.forEach((b) => { if (!b.esTurno) horasProfMapa.set(b.profesionalId, (horasProfMapa.get(b.profesionalId) || 0) + b.duracionMin / 60); });
+  const opcionesMapa = profesionales.filter((p) => horasProfMapa.has(p.id) || R.selProf.includes(p.id));
+  const bloquesDist = R.selProf.length ? bloquesPrest.filter((b) => R.selProf.includes(b.profesionalId)) : bloquesPrest;
+  const dist = distribucion(bloquesDist); const par = paralelos(bloquesDist);
+  const totalCupos = bloques.reduce((s, b) => s + cuposBloque(b), 0);
+  const cuposNuevas = bloques.filter((b) => esConsultaNueva(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0);
+  const cuposControles = bloques.filter((b) => esConsultaControl(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0);
+  const pctNueva = cuposNuevas + cuposControles > 0 ? Math.round((cuposNuevas / (cuposNuevas + cuposControles)) * 100) : null;
+  const rendPrest = rendimientoPorPrestacion(bloques);
+  const hayTurno = bloques.some((b) => b.esTurno);
+  const porProfesional = profesionales.map((p) => {
+    const bp = bloques.filter((b) => b.profesionalId === p.id); const bj = bp.filter((b) => !b.esTurno);
+    return { ...p, horas: bj.reduce((s, b) => s + b.duracionMin / 60, 0), cupos: bj.reduce((s, b) => s + cuposBloque(b), 0), horasTurno: bp.filter((b) => b.esTurno).reduce((s, b) => s + b.duracionMin / 60, 0), nb: bp.length };
+  }).sort((a, b) => b.horas - a.horas);
+
+  // Gráfico horas por prestación
+  const palabras = claveActividad(R.busqueda).split(' ').filter(Boolean);
+  const encontrados = palabras.length ? porTrazadora.filter((d) => palabras.every((w) => claveActividad(`${d.actividad} ${Object.keys(d.procesos).join(' ')}`).includes(w))) : porTrazadora;
+  let visibles = R.mostrar === 'top10' ? [...encontrados].sort((a, b) => b.horas - a.horas).slice(0, 10) : [...encontrados];
+  visibles = R.orden === 'nombre' ? visibles.sort((a, b) => (a.actividad || '').localeCompare(b.actividad || '', 'es', { sensitivity: 'base' })) : visibles.sort((a, b) => b.horas - a.horas);
+  const totalPrest = porTrazadora.reduce((s, d) => s + d.horas, 0);
+  const maxPrest = Math.max(1, ...visibles.map((d) => d.horas));
+  const horasSel = porTrazadora.filter((d) => R.seleccion.includes(d.clave)).reduce((s, d) => s + d.horas, 0);
+  const tituloSel = R.seleccion.length === 1 ? (() => { const d = porTrazadora.find((x) => x.clave === R.seleccion[0]); return d ? `${d.actividad} (${Object.keys(d.procesos).join(' + ')})` : ''; })() : `${R.seleccion.length} prestaciones seleccionadas`;
+  const seg = (nombre, val, opts) => `<div class="seg">${opts.map(([id, l]) => `<button data-r="${nombre}" data-v="${id}" class="${val === id ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
+  $('principal').innerHTML = `<div class="resumen">
+    <div class="solo-print" style="margin-bottom:12px"><div style="font-size:15px;font-weight:600">Resumen general — ${esc(agenda.servicio)}</div><div class="nota">${esc(agenda.mes)} · v${agenda.version} · Comprobante generado el ${new Date().toLocaleDateString('es-CL', { day: '2-digit', month: 'long', year: 'numeric' })}</div></div>
+    <div class="barra-res no-print" style="justify-content:space-between">
+      <div class="barra-res">
+      ${hayBecados ? `<span class="nota">Profesionales:</span>${[['todos', 'Todos'], ['sin', 'Sin becados'], ['solo', 'Solo becados']].map(([v, l]) => `<button class="pild${R.becados === v ? ' on' : ''}" data-r="becados" data-v="${v}">${l}</button>`).join('')}` : ''}
+      ${tipos.length > 1 ? `<div class="desplegable"><button class="sel-btn${R.tipos.length ? ' on' : ''}" data-r="abrir-tipos">${R.tipos.length ? `${R.tipos.length} tipo${R.tipos.length === 1 ? '' : 's'}` : 'Todos los tipos de profesional'} ▾</button>
+        ${R.abiertoTipos ? `<div class="menu">${tipos.map((t) => `<label><input type="checkbox" data-r="tipo" value="${esc(t)}" ${R.tipos.includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}<div class="menu-pie"><button class="link gris" data-r="tipos-limpiar">Limpiar</button><button class="link" data-r="abrir-tipos">Listo</button></div></div>` : ''}</div>` : ''}
+      ${todos.length > 1 ? `<select data-rs="profesional" class="sel-btn"><option value="todos">Todos los profesionales</option>${todos.slice().sort((a, b) => a.nombre.localeCompare(b.nombre)).map((p) => `<option value="${esc(p.id)}"${R.profesional === p.id ? ' selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select>` : ''}
+      </div>
+      <button class="btn" data-r="imprimir" title="Genera un PDF del resumen general para enviar como comprobante de revisión">⤓ Descargar PDF</button>
+    </div>
+    <div class="kpis5">
+      ${[['Profesionales', profesionales.length], ['Horas programadas', totalHrs.toFixed(1)], ['Cupos semanales', totalCupos], ['Bloques', bloques.length]].map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('')}
+      <div class="kpi"><div class="l">% Consulta Nueva</div><div class="v">${pctNueva === null ? '—' : `${pctNueva}%`}</div><div class="nota" style="font-size:10px">${cuposNuevas} nuevas / ${cuposControles} controles</div></div>
+    </div>
+
+    <div class="tit">Horas por proceso</div>
+    <div class="caja">${graficoProcesos(porProceso, totalHrs, 200)}</div>
+
+    <div class="cab-graf">
+      <div class="barra-res"><span class="tit" style="margin:0">Horas por prestación</span><span class="cuenta">${porTrazadora.length}</span><span class="nota" style="font-size:10px">${formatoHoras(totalPrest)} en total${R.mostrar === 'top10' && encontrados.length > 10 ? ` · mostrando las 10 con más horas de ${encontrados.length}` : ''}</span></div>
+      <div class="barra-res"><span class="nota" style="font-size:10px">Mostrar</span>${seg('mostrar', R.mostrar, [['top10', 'Top 10'], ['todas', 'Todas']])}<span class="nota" style="font-size:10px;margin-left:6px">Ordenar por</span>${seg('orden', R.orden, [['horas', 'N° de horas'], ['nombre', 'Nombre']])}</div>
+    </div>
+    <div class="barra-res" style="margin-bottom:8px">
+      <input data-rs="busqueda" class="buscar" placeholder="Buscar prestación o proceso..." value="${esc(R.busqueda)}">
+      ${palabras.length ? `<span class="nota" style="font-size:11px">${encontrados.length} de ${porTrazadora.length} · ${formatoHoras(encontrados.reduce((s, d) => s + d.horas, 0))}</span>${encontrados.length ? '<button class="link" data-r="sel-encontrados">Seleccionar los encontrados</button>' : ''}` : ''}
+      ${R.seleccion.length ? `<span class="chip-sel">${R.seleccion.length} seleccionada${R.seleccion.length === 1 ? '' : 's'} · ${formatoHoras(horasSel)}</span><button class="link" data-r="sel-limpiar">Ver todas las prestaciones</button>` : ''}
+    </div>
+    <div class="caja">${visibles.length ? visibles.map((d) => `<div class="hbar${R.seleccion.includes(d.clave) ? ' on' : ''}${R.seleccion.length && !R.seleccion.includes(d.clave) ? ' tenue' : ''}" data-prest="${esc(d.clave)}" title="${esc(d.actividad)} — ${Object.entries(d.procesos).map(([p, h]) => `${p}: ${fmt1(h)} h`).join(' · ')}">
+        <div class="hbar-l">${esc(d.actividad)}</div>
+        <div class="hbar-t"><div class="hbar-b" style="width:${(d.horas / maxPrest) * 100}%;background:${COLOR_PROCESO[d.proceso] || '#64748B'}"></div><span>${formatoHoras(d.horas)}</span></div>
+      </div>`).join('') : '<div class="vacio">Sin prestaciones que coincidan.</div>'}
+      <div class="leyenda-proc">${PROCESOS_CAT.map((p) => `<span><i style="background:${COLOR_PROCESO[p]}"></i>${p}</span>`).join('')}<span class="nota" style="font-size:10px">· Clic en una barra para combinar prestaciones en la distribución horaria.</span></div>
+    </div>
+
+    <div class="tit" style="margin-top:20px">Distribución horaria${R.seleccion.length ? ` — ${esc(tituloSel)}` : ' de la agenda'}</div>
+    ${opcionesMapa.length >= 2 ? `<div class="barra-res" style="margin-bottom:8px"><div class="desplegable"><button class="sel-btn${R.selProf.length ? ' on' : ''}" data-r="abrir-prof">👥 ${R.selProf.length ? `${R.selProf.length} profesional${R.selProf.length === 1 ? '' : 'es'} · ${formatoHoras(R.selProf.reduce((s, k) => s + (horasProfMapa.get(k) || 0), 0))}` : `Profesionales: todos (${opcionesMapa.length})`} ▾</button>
+      ${R.abiertoProf ? `<div class="menu" style="width:320px"><input data-rs="busquedaProf" class="buscar" style="width:100%;margin-bottom:6px" placeholder="Buscar profesional..." value="${esc(R.busquedaProf)}">${opcionesMapa.filter((o) => !R.busquedaProf || claveActividad(`${o.nombre} ${o.tipo}`).includes(claveActividad(R.busquedaProf))).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map((o) => `<label><input type="checkbox" data-r="prof-mapa" value="${esc(o.id)}" ${R.selProf.includes(o.id) ? 'checked' : ''}><span style="flex:1;min-width:0"><span style="display:block">${esc(o.nombre)}</span><span class="nota" style="font-size:10px">${esc(o.tipo || '')}</span></span><span class="nota" style="font-size:10px">${formatoHoras(horasProfMapa.get(o.id) || 0)}</span></label>`).join('')}<div class="menu-pie"><button class="link gris" data-r="prof-limpiar">Limpiar</button><button class="link" data-r="abrir-prof">Listo</button></div></div>` : ''}</div>
+      ${R.selProf.length ? '<button class="link" data-r="prof-limpiar">Ver todos los profesionales</button>' : ''}</div>` : ''}
+    <div class="caja" style="display:inline-block;max-width:100%;overflow-x:auto">
+      <div style="display:grid;grid-template-columns:40px repeat(${DIAS_MAPA.length}, 34px);gap:3px;width:max-content">
+        <div></div>${DIAS_MAPA.map((d) => `<div style="font-size:10px;color:#475569;font-weight:500;text-align:center">${d.slice(0, 3)}</div>`).join('')}
+        ${BLOQUES.map((b) => `<div style="font-size:8px;color:#94A3B8;display:flex;align-items:center;justify-content:flex-end;padding-right:4px">${b.slice(3, 5) === '00' ? b.slice(0, 2) : ''}</div>${DIAS_MAPA.map((d) => {
+          const hp = dist[d][b]; const cap = capacidadPorBloque(d, b); const pct = cap > 0 ? (hp / cap) * 100 : (hp > 0 ? 999 : 0); const c = heatColor(pct); const n = par[d][b].size;
+          return `<div title="${d} ${b} — ${hp.toFixed(1)} hrs programadas / ${cap} hrs (estimado) (${cap > 0 ? `${pct.toFixed(0)}%` : 'sin capacidad'}) · ${n} profesional${n === 1 ? '' : 'es'} en paralelo" style="background:${c.bg};height:16px;border-radius:3px;display:flex;align-items:center;justify-content:center">${n ? `<span style="color:${c.text};font-size:9px;font-weight:600">${n}</span>` : ''}</div>`;
+        }).join('')}`).join('')}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:12px;max-width:320px"><span class="nota" style="font-size:10px">0%</span><div style="flex:1;height:10px;border-radius:999px;background:linear-gradient(to right, hsl(165,62%,88%), hsl(82,62%,64%), hsl(41,62%,52%), hsl(0,62%,40%))"></div><span class="nota" style="font-size:10px">≥130%</span></div>
+    </div>
+    <div class="nota" style="font-size:11px;margin-top:6px">Color = % de uso respecto a la capacidad de infraestructura (boxes/pabellones) disponible por día y bloque de 30 min. El número en cada celda es la cantidad de profesionales en paralelo. Pasa el mouse sobre una celda para ver el detalle.</div>
+
+    <div class="tit" style="margin-top:20px">Detalle por profesional</div>
+    <div class="tabla"><table>
+      <thead><tr><th>Profesional</th><th>Tipo</th><th>Nivel</th><th class="der">Horas</th>${hayTurno ? '<th class="der">Horas turno</th>' : ''}<th class="der">Cupos</th><th class="der">Bloques</th></tr></thead>
+      <tbody>${porProfesional.map((p) => `<tr style="cursor:pointer" data-ir="${esc(p.id)}"><td style="padding:6px 12px;color:#334155">${esc(p.nombre)}</td><td style="padding:6px 12px;color:var(--muted)">${esc(p.tipo || 'Sin tipo')}</td><td style="padding:6px 12px">${p.nivelFormacion ? `<span class="mini" style="color:#7A5CC7;background:#F1EDFB;margin:0">${esc(p.nivelFormacion)}</span>` : ''}${p.esSoloTurno ? '<span class="mini turno">Solo turno</span>' : p.tieneTurno ? '<span class="mini turno">Turno</span>' : ''}</td><td class="der" style="padding:6px 12px;color:#475569">${p.horas.toFixed(1)}</td>${hayTurno ? `<td class="der" style="padding:6px 12px;color:#475569">${p.horasTurno > 0 ? p.horasTurno.toFixed(1) : '—'}</td>` : ''}<td class="der" style="padding:6px 12px;color:#475569">${p.cupos}</td><td class="der" style="padding:6px 12px;color:#475569">${p.nb}</td></tr>`).join('') || `<tr><td colspan="${hayTurno ? 7 : 6}" class="vacio">Sin profesionales cargados en esta agenda.</td></tr>`}</tbody>
+    </table></div>
+
+    <div class="tit" style="margin-top:20px">Rendimiento por prestación</div>
+    <div class="tabla"><table>
+      <thead><tr><th>Prestación</th><th>Proceso</th><th class="der">Horas</th><th class="der">Cupos</th><th class="der">Rendimiento (at/hr)</th></tr></thead>
+      <tbody>${rendPrest.map((r) => `<tr><td style="padding:6px 12px;color:#334155">${esc(r.actividad)}</td><td style="padding:6px 12px;color:${COLOR_PROCESO[r.proceso] || 'inherit'}">${esc(r.proceso)}</td><td class="der" style="padding:6px 12px;color:#475569">${r.horas.toFixed(1)}</td><td class="der" style="padding:6px 12px;color:#475569">${r.cupos}</td><td class="der" style="padding:6px 12px;color:#475569;font-weight:500">${r.rendimiento.toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="5" class="vacio">Sin prestaciones con rendimiento cargadas en esta agenda.</td></tr>'}</tbody>
+    </table></div>
+    <div class="nota" style="font-size:11px;margin-top:6px">Solo incluye prestaciones que llevan cupos/rendimiento. Rendimiento = cupos totales ÷ horas totales de esa prestación.</div>
+  </div>`;
+}
+
+// Panel lateral del profesional (igual que en la plataforma): proceso, mapa de calor y producción.
+function panelProfesional(bloques) {
+  const horas = horasDesdeBloques(bloques);
+  const porProceso = PROCESOS_CAT.map((p) => ({ proceso: p, horas: horas[p] || 0 }));
+  const dist = distribucion(bloques);
+  const cuposSem = bloques.filter((b) => !b.esTurno).reduce((s, b) => s + (b.rendimiento || 0) * (b.duracionMin / 60), 0);
+  const bruta = cuposSem * SEMANAS_POR_ANIO; const neta = bruta * (1 - AUSENTISMO_PCT / 100);
+  return `<div class="panel-prof">
+    <div><div class="tit-s">Distribución por proceso</div><div class="caja" style="padding:10px">${graficoProcesos(porProceso, 0, 140, false)}</div></div>
+    <div><div class="tit-s">Mapa de calor semanal</div><div class="caja" style="padding:10px;max-height:260px;overflow-y:auto">
+      <div style="display:grid;grid-template-columns:26px repeat(${DIAS_MAPA.length}, 1fr);gap:1px">
+        <div></div>${DIAS_MAPA.map((d) => `<div style="font-size:7px;color:#64748B;font-weight:500;text-align:center">${d.slice(0, 2)}</div>`).join('')}
+        ${BLOQUES.map((b) => `<div style="font-size:6px;color:#94A3B8;text-align:right;padding-right:2px">${b.slice(3, 5) === '00' ? b.slice(0, 2) : ''}</div>${DIAS_MAPA.map((d) => `<div title="${d} ${b} — ${dist[d][b].toFixed(2)} hrs" style="background:${heatColorOcupacion(dist[d][b])};height:8px;border-radius:1px"></div>`).join('')}`).join('')}
+      </div></div></div>
+    <div><div class="tit-s">Proyección de producción anual</div><div class="caja" style="padding:12px">
+      <div class="fila-prod"><span>Cupos semanales (rendimiento × hrs)</span><b>${cuposSem.toFixed(1)}</b></div>
+      <div class="fila-prod"><span>× ${SEMANAS_POR_ANIO} semanas/año</span><b>${bruta.toFixed(0)}</b></div>
+      <div class="fila-prod" style="border-top:1px solid #F1F5F9;padding-top:6px"><span>− ${AUSENTISMO_PCT}% ausentismo</span><b style="color:#1E293B">${neta.toFixed(0)} at/año</b></div>
+    </div><div class="nota" style="font-size:10px;margin-top:6px">Estimación referencial: cupos semanales × ${SEMANAS_POR_ANIO} semanas, descontando un ${AUSENTISMO_PCT}% de ausentismo esperado. Ajustable según la realidad de cada servicio.</div></div>
+  </div>`;
+}
+
+function pintarTodo() { pintarBarra(); pintarLateral(); pintarPrincipal(); }
+
+// ---------- Edición ----------
+function editarBloque(id, cambiosB) {
+  const b = agenda.bloquesProf.find((x) => x.id === id); if (!b) return;
+  Object.assign(b, cambiosB); guardar();
+}
+function agregarFila(dia) {
+  const p = agenda.profesionales.find((x) => x.id === activoId); if (!p) return;
+  const bl = agenda.bloquesProf.filter((b) => b.profesionalId === p.id);
+  const delDia = dia ? bl.filter((b) => b.dia === dia) : bl;
+  const ultimo = delDia.slice().sort((a, b) => DIAS_TURNO.indexOf(a.dia) - DIAS_TURNO.indexOf(b.dia) || a.inicioMin - b.inicioMin).pop();
+  const d = dia || ultimo?.dia || 'Lunes';
+  const inicio = ultimo ? Math.min(ultimo.inicioMin + ultimo.duracionMin, 23 * 60) : 8 * 60;
+  agenda.bloquesProf.push({ id: uid('b'), profesionalId: p.id, dia: d, inicioMin: inicio, duracionMin: 60, proceso: null, actividad: null, clinica: true, tieneRendimiento: false, rendimiento: 0, box: ultimo?.box || null, observaciones: null, esTurno: false, ley: ultimo?.ley ?? null });
+  if (filtros.dia !== 'todos' && filtros.dia !== d) filtros.dia = 'todos';
+  guardar(); pintarTodo();
+}
+
+function abrirDialogoProf(p) {
+  const f = $('formProf');
+  $('dlgProfTitulo').textContent = p ? 'Editar profesional' : 'Agregar profesional';
+  f.nombre.value = p?.nombre || ''; f.rut.value = p?.rut || ''; f.tieneTurno.checked = !!p?.tieneTurno;
+  f.tipo.innerHTML = `<option value="">Elegir…</option>${Object.keys(DATOS.catalogo).sort((a, b) => a.localeCompare(b, 'es')).map((t) => `<option${t === p?.tipo ? ' selected' : ''}>${esc(t)}</option>`).join('')}`;
+  const esps = DATOS.especialidades;
+  f.especialidad.innerHTML = `<option value="">La del servicio (${esc(DATOS.especialidadServicio || 'No Aplica')})</option>${esps.map((e) => `<option${e === p?.especialidad ? ' selected' : ''}>${esc(e)}</option>`).join('')}`;
+  const dlg = $('dlgProf');
+  dlg.onclose = () => {
+    if (dlg.returnValue !== 'ok') return;
+    const datos = { nombre: f.nombre.value.trim(), tipo: f.tipo.value, rut: f.rut.value.replace(/[^0-9kK]/g, '').replace(/^(\d+)([\dkK])$/, '$1') || null, especialidad: f.especialidad.value || null, tieneTurno: f.tieneTurno.checked };
+    if (!datos.nombre || !datos.tipo) return;
+    if (p) Object.assign(p, datos);
+    else { const nuevo = { id: uid('p'), nivelFormacion: null, esSoloTurno: false, ...datos }; agenda.profesionales.push(nuevo); activoId = nuevo.id; }
+    guardar(); pintarTodo();
+  };
+  dlg.showModal();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  capturarFuente(); // antes de pintar: la copia guardada parte de la página "limpia"
+  if (location.hash === '#resumen') activoId = '__resumen__';
+  pintarBanda(); pintarTodo();
+  // Controles del resumen general.
+  const R = estadoResumen;
+  $('principal').addEventListener('click', (e) => {
+    const prest = e.target.closest('[data-prest]');
+    if (prest) { const k = prest.dataset.prest; R.seleccion = R.seleccion.includes(k) ? R.seleccion.filter((x) => x !== k) : [...R.seleccion, k]; return pintarResumen(); }
+    const c = e.target.closest('button[data-r]'); if (!c) return;
+    const v = c.dataset.v;
+    switch (c.dataset.r) {
+      case 'becados': R.becados = v; break;
+      case 'mostrar': R.mostrar = v; break;
+      case 'orden': R.orden = v; break;
+      case 'abrir-tipos': R.abiertoTipos = !R.abiertoTipos; R.abiertoProf = false; break;
+      case 'tipos-limpiar': R.tipos = []; break;
+      case 'abrir-prof': R.abiertoProf = !R.abiertoProf; R.abiertoTipos = false; break;
+      case 'prof-limpiar': R.selProf = []; R.abiertoProf = false; break;
+      case 'sel-limpiar': R.seleccion = []; break;
+      case 'sel-encontrados': {
+        const palabras = claveActividad(R.busqueda).split(' ').filter(Boolean);
+        horasPorActividadYProceso(agenda.bloquesProf).filter((d) => palabras.every((w) => claveActividad(`${d.actividad} ${Object.keys(d.procesos).join(' ')}`).includes(w)))
+          .forEach((d) => { if (!R.seleccion.includes(d.clave)) R.seleccion.push(d.clave); });
+        break;
+      }
+      case 'imprimir': window.print(); return;
+      default: return;
+    }
+    pintarResumen();
+  });
+  $('principal').addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.r === 'tipo') { R.tipos = t.checked ? [...R.tipos, t.value] : R.tipos.filter((x) => x !== t.value); return pintarResumen(); }
+    if (t.dataset.r === 'prof-mapa') { R.selProf = t.checked ? [...R.selProf, t.value] : R.selProf.filter((x) => x !== t.value); return pintarResumen(); }
+    if (t.dataset.rs === 'profesional') { R.profesional = t.value; return pintarResumen(); }
+  });
+  $('principal').addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.dataset.rs === 'busqueda' || t.dataset.rs === 'busquedaProf') {
+      R[t.dataset.rs] = t.value; const pos = t.selectionStart; pintarResumen();
+      const i = document.querySelector(`[data-rs="${t.dataset.rs}"]`); if (i) { i.focus(); i.setSelectionRange(pos, pos); }
+    }
+  });
+  document.body.addEventListener('click', (e) => {
+    if (e.target.closest('#irTopes')) {
+      const topes = detectarTopes(agenda.bloquesProf);
+      const b = agenda.bloquesProf.find((x) => topes.has(x.id)); if (b) { activoId = b.profesionalId; pintarTodo(); }
+      return;
+    }
+    const ir = e.target.closest('[data-ir]');
+    if (ir) { activoId = ir.dataset.ir; Object.assign(filtros, { dia: 'todos', proceso: 'todos', prestacion: 'todos', box: 'todos', busqueda: '', soloTopes: false }); pintarTodo(); $('principal').scrollTop = 0; return; }
+    const btn = e.target.closest('[data-accion]'); if (!btn) return;
+    const p = agenda.profesionales.find((x) => x.id === activoId);
+    switch (btn.dataset.accion) {
+      case 'nuevo-prof': return abrirDialogoProf(null);
+      case 'editar-prof': return abrirDialogoProf(p);
+      case 'agregar': return agregarFila(filtros.dia !== 'todos' ? filtros.dia : null);
+      case 'agregar-dia': return agregarFila(btn.dataset.dia);
+      case 'dia': filtros.dia = filtros.dia === btn.dataset.dia ? 'todos' : btn.dataset.dia; return pintarPrincipal();
+      case 'solo-topes': filtros.soloTopes = !filtros.soloTopes; return pintarPrincipal();
+      case 'limpiar-filtros': Object.assign(filtros, { dia: 'todos', proceso: 'todos', prestacion: 'todos', box: 'todos', busqueda: '', soloTopes: false }); return pintarPrincipal();
+      case 'limpiar':
+        if (!confirm(`¿Borrar los bloques de ${p.nombre} y comenzar en blanco?`)) return;
+        agenda.bloquesProf = agenda.bloquesProf.filter((b) => b.profesionalId !== p.id); guardar(); return pintarTodo();
+      case 'eliminar-prof':
+        if (!confirm(`¿Eliminar a ${p.nombre} y sus bloques de esta agenda?`)) return;
+        agenda.profesionales = agenda.profesionales.filter((x) => x.id !== p.id);
+        agenda.bloquesProf = agenda.bloquesProf.filter((b) => b.profesionalId !== p.id);
+        activoId = agenda.profesionales[0]?.id || '__resumen__'; guardar(); return pintarTodo();
+      case 'borrar': {
+        const id = btn.closest('[data-b]')?.dataset.b;
+        agenda.bloquesProf = agenda.bloquesProf.filter((b) => b.id !== id); guardar(); return pintarTodo();
+      }
+      default:
+    }
+  });
+  $('principal').addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.filtro) { filtros[t.dataset.filtro] = t.value; return pintarPrincipal(); }
+    const fila = t.closest('[data-b]'); if (!fila || !t.dataset.c) return;
+    const b = agenda.bloquesProf.find((x) => x.id === fila.dataset.b); if (!b) return;
+    const p = agenda.profesionales.find((x) => x.id === b.profesionalId);
+    const c = t.dataset.c;
+    if (c === 'dia') editarBloque(b.id, { dia: t.value });
+    else if (c === 'inicio') { const v = aMin(t.value); if (v != null) editarBloque(b.id, { inicioMin: v }); }
+    else if (c === 'fin') { const v = aMin(t.value); if (v != null) { let dur = v - b.inicioMin; if (b.esTurno && dur <= 0) dur += 1440; editarBloque(b.id, { duracionMin: Math.max(5, dur) }); } }
+    else if (c === 'prestacion') {
+      if (!t.value) return;
+      const [proceso, actividad] = t.value.split('|||');
+      const item = opcionesPara(p).find((o) => o.proceso === proceso && o.actividad === actividad);
+      editarBloque(b.id, { proceso, actividad, clinica: item ? item.clinica : true, tieneRendimiento: item ? item.tieneRendimiento : true, rendimiento: item && item.tieneRendimiento ? (b.tieneRendimiento && b.rendimiento ? b.rendimiento : 2) : 0 });
+    } else if (c === 'proceso') {
+      const item = opcionesPara(p).find((o) => o.proceso === t.value && o.actividad === b.actividad);
+      editarBloque(b.id, { proceso: t.value, clinica: item ? item.clinica : b.clinica, tieneRendimiento: item ? item.tieneRendimiento : false, rendimiento: item && item.tieneRendimiento ? b.rendimiento : 0 });
+    } else if (c === 'box') editarBloque(b.id, { box: t.value.trim() || null });
+    else if (c === 'obs') editarBloque(b.id, { observaciones: t.value.trim() || null });
+    else if (c === 'cupos') { const n = Math.max(0, Number(t.value) || 0); editarBloque(b.id, { rendimiento: b.duracionMin > 0 ? Math.round((n / (b.duracionMin / 60)) * 100) / 100 : 0 }); }
+    else if (c === 'ley') editarBloque(b.id, { ley: t.value || null });
+    else if (c === 'turno') editarBloque(b.id, { esTurno: t.checked });
+    pintarTodo();
+  });
+  $('principal').addEventListener('input', (e) => {
+    if (e.target.dataset.filtro === 'busqueda') { filtros.busqueda = e.target.value; const pos = e.target.selectionStart; pintarPrincipal(); const i = document.querySelector('[data-filtro="busqueda"]'); i.focus(); i.setSelectionRange(pos, pos); }
+  });
+
+  $('btnGuardar').addEventListener('click', guardarArchivo);
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); guardarArchivo(); }
+  });
+  // Aviso del navegador si se intenta cerrar con cambios sin guardar.
+  window.addEventListener('beforeunload', (e) => { if (sinGuardar) { e.preventDefault(); e.returnValue = ''; } });
+});
+</script>
+</body>
+</html>

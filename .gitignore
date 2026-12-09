@@ -12,3 +12,5 @@ coverage
 .vite
 user.txr
 backups/
+formatos_agenda_2027/
+.cache/

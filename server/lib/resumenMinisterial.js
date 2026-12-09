@@ -155,6 +155,9 @@ const ID_PROFESION = new Map(Object.entries({
 
 // Plantas de Dotación que corresponden a profesionales (las que deben programarse).
 export const PLANTAS_PROFESIONALES = ['MEDICOS', 'ODONTOLOGOS', 'FARMACEUTICOS', 'PROFESIONALES'];
+// Identifica un contrato de Dotación de forma estable entre recargas de la planilla (los id de la
+// tabla cambian en cada carga). Es lo que guarda AgendaProfessional.hrContrato.
+export const claveContrato = (c) => `${c.dispositivo || 'HOSPITAL'}|${c.correlativo || ''}|${c.ley || ''}`;
 const esPlantaProfesional = (planta) => PLANTAS_PROFESIONALES.includes(normalizeText(planta));
 
 // Palabras de un nombre (sin tildes, sin títulos tipo "DR." / "PSICOLOGA") para cruzar por nombre
@@ -167,7 +170,17 @@ export function tokensNombre(nombre) {
 export const coincideNombre = (tokensAgenda, tokensDotacion) => tokensAgenda.length >= 2
   && tokensAgenda.every((t) => tokensDotacion.includes(t));
 
-const ACTIVIDAD_GESTION = 'Gestión Organizacional (Administrativo/ Jefatura)';
+// Tipos de marca en la nómina de RRHH (HrDirectivo.tipo): a qué actividad van las horas de contrato
+// que el profesional no tiene en ninguna agenda.
+export const TIPOS_SIN_AGENDA = {
+  DIRECTIVO: { etiqueta: 'Cargo directivo', proceso: 'Ambulatorio', actividad: () => 'Gestión Organizacional (Administrativo/ Jefatura)', tipoAct: 'NC' },
+  // Área no clínica: código 26 médicos / 165 no médicos.
+  NO_CLINICO: { etiqueta: 'Área no clínica', proceso: 'Ambulatorio', actividad: (hoja) => (hoja === 'no_medicos' ? 'OANC Actividades administrativas' : 'Otras Actividades No Clínicas'), tipoAct: 'NC' },
+  // Gestión clínica (actividades clínicas del catálogo, sin rendimiento).
+  GESTION_CAMAS: { etiqueta: 'Gestión de camas', proceso: 'Hospitalizado', actividad: () => 'Gestión de camas', tipoAct: 'C' },
+  GESTION_PREQUIRURGICA: { etiqueta: 'Gestión prequirúrgica', proceso: 'Quirúrgico', actividad: () => 'Gestión prequirúrgica', tipoAct: 'C' },
+  GESTION_TABLA: { etiqueta: 'Gestión tabla quirúrgica', proceso: 'Quirúrgico', actividad: () => 'Gestión tabla quirúrgica', tipoAct: 'C' },
+};
 
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -180,7 +193,7 @@ const r2 = (v) => Math.round(v * 100) / 100;
  */
 export function construirResumenMinisterial({ agendas, contratos: contratosTodos, catalogo, directivos = [], dispositivo = null, fechaCorte = new Date() }) {
   const codigos = cargarCodigos();
-  const directivosIncluidos = [];
+  const marcadosIncluidos = [];
   // Con dispositivo: solo sus filas de agenda, cruzadas solo con su propio archivo de Dotación.
   const contratos = dispositivo ? contratosTodos.filter((c) => (c.dispositivo || 'HOSPITAL') === dispositivo) : contratosTodos;
   const vigente = (c) => (!c.fechaInicioContrato || c.fechaInicioContrato <= fechaCorte)
@@ -220,14 +233,16 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
         ? cat.specialty
         : (prof.specialtyCatalog || agenda.serviceSpecialty || 'No Aplica');
       // El servicio entra en la clave porque algunas equivalencias de código dependen de él.
-      const clave = `${hoja}|${persona}|${agenda.serviceName}|${b.process}|${especialidad}|${normalizeText(b.activity)}`;
+      // Ley 15.076 (turno) por separado: va a su propio contrato.
+      const turno = /15\.?076/.test(b.ley || '');
+      const clave = `${hoja}|${persona}|${agenda.serviceName}|${b.process}|${especialidad}|${normalizeText(b.activity)}|${turno ? 'T' : 'J'}|${prof.hrContrato || ''}`;
       if (!filas.has(clave)) {
         const catRef = cat
           || catalogoPorClave.get(`${b.process}|${prof.type}|${especialidad}|${normalizeText(b.activity)}`)
           || catalogoPorClave.get(`${b.process}|${prof.type}|No Aplica|${normalizeText(b.activity)}`);
         filas.set(clave, {
           hoja, persona, servicio: agenda.serviceName, dispositivo: dispFila, rut: prof.rut || '', nombre: prof.name, tipo: prof.type,
-          proceso: b.process || '', especialidad, actividad: cat?.activity || b.activity,
+          proceso: b.process || '', especialidad, actividad: cat?.activity || b.activity, turno, contratoClave: prof.hrContrato || null,
           minutos: 0, minRend: 0, sumaRend: 0,
           requiereRend: catRef ? (catRef.rawPerformanceFlag || (catRef.hasPerformance ? 'R' : 'NR')) : (b.hasPerformance ? 'R' : 'NR'),
           tipoAct: catRef ? (catRef.rawType || (catRef.isClinical ? 'C' : 'NC')) : (b.isClinical ? 'C' : 'NC'),
@@ -259,49 +274,111 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     const horasContrato = (deHoja.length ? deHoja : todos)
       .filter((c) => !/15\.?076/.test(c.ley || ''))
       .reduce((s, c) => s + (c.numeroHoras || 0), 0);
-    const programado = propias.filter((f) => f.hoja === hoja).reduce((s, f) => s + f.minutos / 60, 0);
+    // Solo lo programado como jornada (lo marcado Ley 15.076 va a su contrato de turno).
+    const programado = propias.filter((f) => f.hoja === hoja && !f.turno).reduce((s, f) => s + f.minutos / 60, 0);
     const gestion = horasContrato - programado;
     if (gestion <= 0) continue;
+    const t = TIPOS_SIN_AGENDA[d.tipo] || TIPOS_SIN_AGENDA.DIRECTIVO;
+    const actividad = t.actividad(hoja);
     filas.set(`${hoja}|${persona}|DIRECTIVO`, {
-      hoja, persona, servicio: `Cargo directivo: ${d.cargo}`, dispositivo: dispDir, rut: d.rut, nombre: todos[0].nombreFuncionario,
-      tipo: propias[0]?.tipo || todos[0].cargo || '', proceso: 'Ambulatorio', especialidad: 'No Aplica',
-      actividad: ACTIVIDAD_GESTION, minutos: Math.round(gestion * 60), minRend: 0, sumaRend: 0,
-      requiereRend: 'NR', tipoAct: 'NC',
+      hoja, persona, servicio: `${t.etiqueta}: ${d.cargo}`, dispositivo: dispDir, rut: d.rut, nombre: todos[0].nombreFuncionario,
+      tipo: propias[0]?.tipo || todos[0].cargo || '', proceso: t.proceso, especialidad: 'No Aplica',
+      actividad, turno: false, minutos: Math.round(gestion * 60), minRend: 0, sumaRend: 0,
+      requiereRend: 'NR', tipoAct: t.tipoAct,
     });
-    directivosIncluidos.push(`${todos[0].nombreFuncionario} (${d.cargo}: ${r1(gestion)} h)`);
+    marcadosIncluidos.push(`${todos[0].nombreFuncionario} — ${t.etiqueta} (${d.cargo}): ${r1(gestion)} h como "${actividad}"`);
   }
 
-  // 2. Total programado por persona y hoja (para el delta contra contrato).
-  const programadoPersona = new Map();
-  for (const f of filas.values()) {
-    const k = `${f.hoja}|${f.persona}`;
-    programadoPersona.set(k, (programadoPersona.get(k) || 0) + f.minutos / 60);
-  }
-
-  // 3. Armar filas de cada hoja.
+  // 2-3. Armar filas de cada hoja.
   const porHoja = Object.fromEntries(HOJAS.map((h) => [h.id, []]));
   const avisos = { sinRut: new Set(), sinContrato: new Set(), variosContratos: new Set(), sinCodigoEsp: new Set(), sinCodigoAct: new Set(), sinCodigoProf: new Set() };
-  const ordenadas = [...filas.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')
-    || a.proceso.localeCompare(b.proceso) || a.actividad.localeCompare(b.actividad, 'es'));
-  for (const f of ordenadas) {
-    const horas = r2(f.minutos / 60);
-    const todos = f.rut ? (contratosPorRut.get(f.rut) || []) : [];
-    const deHoja = todos.filter((c) => (f.hoja === 'medicos' ? esLeyMedica(c.ley) : !esLeyMedica(c.ley)));
-    const usados = deHoja.length ? deHoja : todos;
-    const horasContrato = usados.reduce((s, c) => s + (c.numeroHoras || 0), 0);
+  // Agrupar por persona: su programación se reparte entre sus contratos (uno tras otro, por
+  // correlativo) hasta completar las horas de cada uno, como en la planilla ministerial. Una
+  // actividad que no cabe entera en un contrato se parte entre ese y el siguiente.
+  const porPersona = new Map();
+  for (const f of filas.values()) {
+    const k = `${f.hoja}|${f.persona}`;
+    if (!porPersona.has(k)) porPersona.set(k, []);
+    porPersona.get(k).push(f);
+  }
+  const personas = [...porPersona.values()].sort((a, b) => a[0].nombre.localeCompare(b[0].nombre, 'es'));
+  const numCorr = (c) => { const n = Number(c.correlativo); return Number.isFinite(n) ? n : Infinity; };
+  const piezas = [];
+  for (const grupo of personas) {
+    const f0 = grupo[0];
+    const todos = f0.rut ? (contratosPorRut.get(f0.rut) || []) : [];
+    const deHoja = todos.filter((c) => (f0.hoja === 'medicos' ? esLeyMedica(c.ley) : !esLeyMedica(c.ley)));
+    const usados = (deHoja.length ? deHoja : todos).slice().sort((a, b) => numCorr(a) - numCorr(b));
+    const es15076 = (c) => /15\.?076/.test(c.ley || '');
+    // Jornada: contratos que no son 15.076 y tienen horas efectivas. Turno: contratos 15.076. Si la
+    // persona no tiene contrato del tipo, las horas van a los del otro tipo.
+    const conJornada = usados.filter((c) => !es15076(c) && (c.numeroHoras || 0) > 0);
+    const conTurno = usados.filter(es15076);
+    const destinoJornada = conJornada.length ? conJornada : (conTurno.length ? conTurno : usados);
+    const destinoTurno = conTurno.length ? conTurno : destinoJornada;
+    if (new Set([...grupo.some((f) => !f.turno) ? destinoJornada : [], ...grupo.some((f) => f.turno) ? destinoTurno : []]).size > 1) {
+      avisos.variosContratos.add(f0.nombre);
+    }
+    // Asignado por contrato (compartido entre jornada y turno por si caen en el mismo contrato).
+    const asignado = new Map(usados.map((c) => [c, 0]));
+    // Filas de un profesional de agenda vinculado a un contrato: van enteras a ese contrato.
+    const porClave = new Map(todos.map((c) => [claveContrato(c), c]));
+    const vinculadas = new Set();
+    for (const f of grupo) {
+      const c = f.contratoClave ? porClave.get(f.contratoClave) : null;
+      if (!c) continue;
+      if (!asignado.has(c)) asignado.set(c, 0);
+      piezas.push({ f, contrato: c, minutos: f.minutos, todos, asignado });
+      asignado.set(c, asignado.get(c) + f.minutos);
+      vinculadas.add(f);
+    }
+    const repartir = (filasGrupo, destino) => {
+      // Primero las actividades con rendimiento; las demás completan los contratos.
+      const orden = filasGrupo.slice().sort((a, b) => (a.requiereRend === 'R' ? 0 : 1) - (b.requiereRend === 'R' ? 0 : 1)
+        || a.proceso.localeCompare(b.proceso) || a.actividad.localeCompare(b.actividad, 'es'));
+      let i = 0;
+      for (const f of orden) {
+        let resto = f.minutos;
+        while (resto > 0) {
+          if (!destino.length) { piezas.push({ f, contrato: null, minutos: resto, todos, asignado }); break; }
+          const cap = Math.round((destino[i].numeroHoras || 0) * 60) - asignado.get(destino[i]);
+          const ultimo = i === destino.length - 1;
+          const toma = ultimo ? resto : Math.min(resto, Math.max(cap, 0));
+          if (toma > 0) {
+            piezas.push({ f, contrato: destino[i], minutos: toma, todos, asignado });
+            asignado.set(destino[i], asignado.get(destino[i]) + toma);
+            resto -= toma;
+          }
+          if (resto > 0 && !ultimo) i += 1;
+        }
+      }
+    };
+    repartir(grupo.filter((f) => !f.turno && !vinculadas.has(f)), destinoJornada);
+    repartir(grupo.filter((f) => f.turno && !vinculadas.has(f)), destinoTurno);
+  }
+  // Orden final: persona, correlativo, actividad.
+  const posPersona = new Map(personas.map((g, n) => [g[0], n]));
+  const primera = new Map();
+  for (const g of personas) for (const f of g) primera.set(f, g[0]);
+  piezas.sort((a, b) => posPersona.get(primera.get(a.f)) - posPersona.get(primera.get(b.f))
+    || (a.contrato ? numCorr(a.contrato) : 0) - (b.contrato ? numCorr(b.contrato) : 0)
+    || a.f.actividad.localeCompare(b.f.actividad, 'es') || a.f.proceso.localeCompare(b.f.proceso));
+
+  for (const { f, contrato, minutos, todos, asignado } of piezas) {
+    const horas = r2(minutos / 60);
+    const horasContrato = contrato ? (contrato.numeroHoras || 0) : 0;
     const horasRun = todos.reduce((s, c) => s + (c.numeroHoras || 0), 0);
     const encontrado = todos.length > 0;
     if (!f.rut) avisos.sinRut.add(f.nombre);
     else if (!encontrado) avisos.sinContrato.add(f.nombre);
-    if (usados.length > 1) avisos.variosContratos.add(f.nombre);
     const dv = todos[0]?.dv || '';
-    const correlativo = usados.map((c) => c.correlativo).filter(Boolean).join(' / ');
+    const correlativo = contrato?.correlativo || '';
+    const programado = contrato ? asignado.get(contrato) / 60 : 0;
     const idEsp = codigos.especialidades.get(claveCodigo(f.especialidad)) ?? '';
     const { id: idAct, nombre: actividadOficial } = idActividad(codigos, f.hoja, f.actividad, f.servicio);
     if (idEsp === '' && f.especialidad !== 'No Aplica') avisos.sinCodigoEsp.add(f.especialidad);
     if (idAct === '') avisos.sinCodigoAct.add(`${f.actividad} (${f.hoja === 'no_medicos' ? f.tipo : 'médico'})`);
-    const programado = programadoPersona.get(`${f.hoja}|${f.persona}`) || 0;
-    const deis = DEIS_POR_DISPOSITIVO[f.dispositivo] ?? DEIS_POR_DISPOSITIVO.HOSPITAL;
+    const deis =DEIS_POR_DISPOSITIVO[f.dispositivo] ?? DEIS_POR_DISPOSITIVO.HOSPITAL;
     const idProf = ID_PROFESION.get(normalizeText(f.tipo)) ?? '';
     if (f.hoja === 'no_medicos' && idProf === '') avisos.sinCodigoProf.add(f.tipo || '(sin profesión)');
     const valores = {
@@ -312,7 +389,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
       correlativo,
       // Como en la planilla ministerial: el nombre sale de RRHH; si el RUN no cruza se avisa (con el
       // nombre de la agenda entre paréntesis para poder identificarlo).
-      nombre: encontrado ? (todos[0].nombreFuncionario || f.nombre) : `RUN No encontrado en RRHH (${f.nombre})`,
+      nombre: encontrado ? ((contrato || todos[0]).nombreFuncionario || f.nombre) : `RUN No encontrado en RRHH (${f.nombre})`,
       proceso: f.proceso,
       idEsp,
       especialidad: f.especialidad,
@@ -354,10 +431,10 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Resumen de programación — avisos de la exportación'],
     [],
     ['Excluidos: en Dotación no son profesionales (técnico, administrativo, auxiliar)', lista(excluidosNoProfesionales).join('; ') || '—'],
-    ['Cargos directivos: horas de contrato sin agenda cargadas como Gestión Organizacional', lista(directivosIncluidos).join('; ') || '—'],
+    ['Marcados en RRHH (directivos, áreas no clínicas y de gestión clínica): horas de contrato sin agenda', lista(marcadosIncluidos).join('; ') || '—'],
     ['Profesionales sin RUT en la agenda (no cruzan con RRHH)', lista(avisos.sinRut).join('; ') || '—'],
     ['RUT no encontrado en la Dotación cargada', lista(avisos.sinContrato).join('; ') || '—'],
-    ['Con más de un contrato vigente (correlativos separados por " / ")', lista(avisos.variosContratos).join('; ') || '—'],
+    ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
     ['Actividades sin Id_Actividad ministerial', lista(avisos.sinCodigoAct).join('; ') || '—'],
     ['Profesiones sin Id_Profesión ministerial', lista(avisos.sinCodigoProf).join('; ') || '—'],

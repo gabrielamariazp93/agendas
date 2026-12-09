@@ -36,6 +36,7 @@ export function serializeUser(user, access = {}) {
     role: user.role,
     serviceId: user.serviceId ?? null,
     serviceName: user.service?.name ?? null,
+    programa: user.programa ?? null,
     serviceIds: access.serviceIds ?? (user.serviceId ? [user.serviceId] : []),
     serviceNames: access.serviceNames ?? (user.service?.name ? [user.service.name] : []),
   };

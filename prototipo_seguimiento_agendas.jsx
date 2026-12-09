@@ -2,13 +2,16 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList, Cell } from 'recharts';
 import {
   Bell, FileText, MessageSquare, LayoutGrid, Plus, X, ChevronDown, Pencil,
-  CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search
+  CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search, Upload
 } from 'lucide-react';
 import {
   createAgenda,
   createBlock,
   createProfessional,
   createUser,
+  updateUser,
+  descargarAgendaOffline,
+  cargarTrabajoOffline,
   deleteAgenda,
   deleteBlock,
   deleteProfessional,
@@ -19,6 +22,7 @@ import {
   fetchCatalogActivities,
   fetchHealth,
   fetchMe,
+  getAuthToken,
   fetchNotifications,
   fetchReferencePerformance,
   fetchUsers,
@@ -2896,7 +2900,36 @@ function LoginScreen({ onLogin, loading, error }) {
   );
 }
 
-function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionInicial, tieneTurnoInicial, rutInicial, especialidadInicial, especialidadServicio, onConfirmar, onCancelar }) {
+// "HOSPITAL|2|LEY 19.664" + datos de Dotación -> "Contrato 2 · Ley 19.664 · 22 h · UNIDAD".
+function etiquetaContrato(c) {
+  if (!c) return '';
+  const disp = c.dispositivo && c.dispositivo !== 'HOSPITAL' ? ` · ${DISPOSITIVOS_RRHH.find((d) => d.id === c.dispositivo)?.corto || c.dispositivo}` : '';
+  return `Contrato ${c.correlativo || '—'} · ${(c.ley || 'sin ley').replace(/^LEY /, 'Ley ')} · ${c.horas} h${c.unidad ? ` · ${c.unidad}` : ''}${disp}`;
+}
+
+// Selector del contrato de Dotación al que corresponde la programación (solo si hay más de uno).
+function SelectorContrato({ contratos, valor, onCambiar, compacto = false }) {
+  if (!contratos || contratos.length < 2) return null;
+  const desconocido = valor && !contratos.some((c) => c.clave === valor);
+  return (
+    <select
+      value={valor || ''}
+      onChange={(e) => onCambiar(e.target.value || null)}
+      title="Esta persona tiene más de un contrato: elige a cuál corresponden las horas de esta agenda"
+      className={compacto
+        ? 'text-[11px] rounded-md border border-[#6B5CA5]/50 px-1.5 py-1 bg-white max-w-[260px]'
+        : 'mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white'}
+    >
+      <option value="">Repartir entre sus contratos (por correlativo)</option>
+      {desconocido && <option value={valor}>Contrato ya no vigente ({valor.split('|').slice(1).join(' · ')})</option>}
+      {contratos.map((c) => <option key={c.clave} value={c.clave}>{etiquetaContrato(c)}</option>)}
+    </select>
+  );
+}
+
+function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionInicial, tieneTurnoInicial, rutInicial, especialidadInicial, contratoInicial, especialidadServicio, onConfirmar, onCancelar }) {
+  const [contrato, setContrato] = useState(contratoInicial || null);
+  const [contratos, setContratos] = useState(null); // contratos vigentes de la persona vinculada
   const [nombre, setNombre] = useState(nombreInicial || '');
   const [tipo, setTipo] = useState(tipoInicial || TIPOS_PROFESIONAL[0]);
   // '' = usa la especialidad del servicio. Solo hace falta elegir otra en agendas que agrupan
@@ -2946,13 +2979,30 @@ function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionI
     setVinculado(p);
     setRut(p.rut);
     setNombre(p.nombreFuncionario);
+    setContratos(p.contratos || []);
+    setContrato(null);
     setBusqueda('');
     setResultados([]);
   }
 
+  // Al editar un profesional ya vinculado: se traen sus contratos para poder elegir uno.
+  useEffect(() => {
+    if (!rutInicial) return;
+    let cancelado = false;
+    fetchHrPersonas(String(rutInicial))
+      .then((data) => {
+        const p = (data.items || []).find((x) => String(x.rut) === String(rutInicial));
+        if (!cancelado) setContratos(p?.contratos || []);
+      })
+      .catch(() => { if (!cancelado) setContratos([]); });
+    return () => { cancelado = true; };
+  }, [rutInicial]);
+
   function quitarVinculo() {
     setVinculado(null);
     setRut(null);
+    setContratos(null);
+    setContrato(null);
     setModoManual(true);
   }
 
@@ -2974,6 +3024,12 @@ function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionI
               <button onClick={quitarVinculo} className="text-[10px] text-[#4C7C74] hover:underline shrink-0">Quitar</button>
             </div>
             <div className="text-[9px] font-semibold text-[#4C7C74] mt-1 uppercase tracking-wide">Vinculado a dotación (RRHH)</div>
+            {contratos?.length > 1 && (
+              <label className="block mt-2 text-[11px] font-medium text-slate-700">
+                Contrato de esta agenda <span className="font-normal text-slate-500">({contratos.length} contratos vigentes)</span>
+                <SelectorContrato contratos={contratos} valor={contrato} onCambiar={setContrato} />
+              </label>
+            )}
           </div>
         ) : (
           <div className="mb-2.5">
@@ -3060,7 +3116,7 @@ function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionI
           onClick={() => {
             if (!nombre.trim()) return;
             const nivelFormacion = esBecado ? `Becado${nivelDetalle.trim() ? ` ${nivelDetalle.trim()}` : ''}` : '';
-            onConfirmar(nombre.trim(), tipo, nivelFormacion, tieneTurno, rut, especialidad || null);
+            onConfirmar(nombre.trim(), tipo, nivelFormacion, tieneTurno, rut, especialidad || null, rut ? contrato : null);
           }}
           style={{ background: '#4C7C74' }}
           className="w-full text-white text-sm font-medium py-2 rounded-lg mt-3"
@@ -3093,16 +3149,39 @@ function periodoCopia(agenda) {
   const m = String(agenda?.copiaDe || '').match(/(20\d\d)$/);
   return agenda?.copiaDe ? (m ? m[1] : 'anterior') : null;
 }
+// Una unidad puede tener dos programaciones con jefaturas distintas: la médica y la de enfermería.
+const PROGRAMAS_AGENDA = {
+  MEDICA: { etiqueta: 'Programación médica', corto: 'Médica' },
+  ENFERMERIA: { etiqueta: 'Programación de enfermería', corto: 'Enfermería' },
+};
+const programaDe = (agenda) => (agenda?.programa === 'ENFERMERIA' ? 'ENFERMERIA' : 'MEDICA');
+
+// Solo se marca la de enfermería: la médica es la programación habitual de la unidad.
+function BadgePrograma({ agenda }) {
+  if (programaDe(agenda) !== 'ENFERMERIA') return null;
+  return (
+    <span
+      title="Programación de enfermería de la unidad (jefatura propia)"
+      className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border border-sky-300 bg-sky-50 text-sky-700 whitespace-nowrap"
+    >
+      Enfermería
+    </span>
+  );
+}
+
 function BadgeCopia({ agenda }) {
   const p = periodoCopia(agenda);
-  if (!p) return null;
+  if (!p) return <BadgePrograma agenda={agenda} />;
   return (
+    <>
+    <BadgePrograma agenda={agenda} />
     <span
       title={`Copia provisional de la programación ${p} (${agenda.copiaDe}) mientras llega la versión ${agenda.periodo}`}
       className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border border-amber-300 bg-amber-50 text-amber-700 whitespace-nowrap"
     >
       Programación {p}
     </span>
+    </>
   );
 }
 
@@ -3160,7 +3239,14 @@ function EditableText({ value, onCommit, className, type = 'text', ...props }) {
 // profesionales para no volver a pedirlo al servidor (cada consulta tarda ~1 s).
 const CACHE_CATALOGO = new Map();
 
+// Ley a la que se imputa cada actividad de un médico: jornada (19.664, por defecto) o turno
+// (15.076). Las horas van al contrato de esa ley en RRHH y en el resumen ministerial.
+const LEY_15076 = 'LEY 15.076';
+const esLey15076 = (b) => /15\.?076/.test(b?.ley || '');
+
 function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, soloLectura, onAgregarFila, onEditarFila, onEliminarFila, onLimpiar, onEliminarProfesional }) {
+  const conLey = /M[EÉ]DICO/i.test(profesional?.tipo || '');
+  const nCols = (soloLectura ? 10 : 11) + (conLey ? 1 : 0);
   const [filtroDia, setFiltroDia] = useState('todos');
   const [filtroProceso, setFiltroProceso] = useState('todos');
   const [filtroPrestacion, setFiltroPrestacion] = useState('todos');
@@ -3409,13 +3495,14 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                 <th className="text-right px-2.5 py-2 font-medium">Cupos</th>
                 <th className="text-right px-2.5 py-2 font-medium hidden lg:table-cell" title="Minutos por cupo">Min/cupo</th>
                 <th className="text-left px-2.5 py-2 font-medium">Observaciones</th>
+                {conLey && <th className="text-left px-2.5 py-2 font-medium" title="Contrato al que se imputa la actividad: Ley 19.664 (jornada) o Ley 15.076 (turno)">Ley</th>}
                 <th className="text-center px-2.5 py-2 font-medium">Turno</th>
                 {!soloLectura && <th className="w-10 text-center font-medium">Borrar</th>}
               </tr>
             </thead>
             <tbody ref={bodyRef}>
               {filas.length === 0 && (
-                <tr><td colSpan={soloLectura ? 10 : 11} className="px-2.5 py-6 text-center text-slate-400 italic">
+                <tr><td colSpan={nCols} className="px-2.5 py-6 text-center text-slate-400 italic">
                   {filtroActivo
                     ? 'Ningún bloque coincide con los filtros aplicados.'
                     : soloLectura ? 'Sin actividades cargadas.' : 'Sin actividades cargadas. Mueve el mouse sobre esta área y haz clic para agregar la primera.'}
@@ -3426,7 +3513,7 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                 const hd = horasDiaVisibles[b.dia] || { jornada: 0, turno: 0 };
                 const filaSubtotal = ultimaDelDia && (
                   <tr className="bg-slate-50/80 border-t border-slate-200">
-                    <td colSpan={soloLectura ? 10 : 11} className="px-2.5 py-1 text-[11px] text-slate-500">
+                    <td colSpan={nCols} className="px-2.5 py-1 text-[11px] text-slate-500">
                       {filtroActivo ? 'Subtotal' : 'Total'} {b.dia}: <b className="text-slate-700">{fmtH(hd.jornada)}</b> de jornada
                       {hd.turno > 0 && <span className="text-[#B6522F]"> · {fmtH(hd.turno)} de turno</span>}
                     </td>
@@ -3454,7 +3541,14 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                       <td className="px-2.5 py-1.5 text-right text-slate-600 font-medium">{cupos === null ? 'N/A' : cupos}</td>
                       <td className="px-2.5 py-1.5 text-right text-slate-600 hidden lg:table-cell">{duracionPorCupo === null ? '—' : `${duracionPorCupo} min`}</td>
                       <td className="px-2.5 py-1.5 text-slate-600">{b.observaciones || '—'}</td>
-                      <td className="px-2.5 py-1.5 text-center">{b.esTurno && <span className="text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Turno</span>}</td>
+                      {conLey && (
+                        <td className="px-2.5 py-1.5 whitespace-nowrap">
+                          {esLey15076(b)
+                            ? <span className="text-[10px] font-semibold text-[#7A5CC7] bg-[#F0EBFA] px-1.5 py-0.5 rounded-full">15.076</span>
+                            : <span className="text-[11px] text-slate-500">19.664</span>}
+                        </td>
+                      )}
+                      <td className="px-2.5 py-1.5 text-center">{b.esTurno &&<span className="text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Turno</span>}</td>
                     </tr>
                     {filaSubtotal}
                     </React.Fragment>
@@ -3600,6 +3694,19 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                         className="text-xs bg-transparent focus:outline-none focus:bg-white rounded px-1 py-1 w-full min-w-[120px]"
                       />
                     </td>
+                    {conLey && (
+                      <td className="px-1 py-1">
+                        <select
+                          value={esLey15076(b) ? LEY_15076 : ''}
+                          onChange={(e) => onEditarFila(b.id, { ley: e.target.value || null })}
+                          title="Contrato al que se imputan estas horas"
+                          className={`text-xs rounded px-1 py-1 focus:outline-none focus:bg-white ${esLey15076(b) ? 'text-[#7A5CC7] font-semibold bg-[#F0EBFA]' : 'bg-transparent text-slate-600'}`}
+                        >
+                          <option value="">19.664 jornada</option>
+                          <option value={LEY_15076}>15.076 turno</option>
+                        </select>
+                      </td>
+                    )}
                     <td className="text-center px-1 py-1">
                       <input
                         type="checkbox"
@@ -3635,6 +3742,18 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                   <td className="px-2.5 py-2 text-right font-semibold text-slate-700">{totalCupos}</td>
                   <td></td>
                   <td></td>
+                  {conLey && (() => {
+                    // Horas de jornada (no turno) por ley: así se ve cuánto va a cada contrato.
+                    const h = (f) => bloques.filter((b) => !b.esTurno && f(b)).reduce((s, b) => s + b.duracionMin / 60, 0);
+                    const h15 = h(esLey15076);
+                    const h19 = h((b) => !esLey15076(b));
+                    return (
+                      <td className="px-2.5 py-2 text-[10px] text-slate-500 whitespace-nowrap">
+                        19.664: <b className="text-slate-700">{fmtH(h19)}</b>
+                        {h15 > 0 && <><br />15.076: <b className="text-[#7A5CC7]">{fmtH(h15)}</b></>}
+                      </td>
+                    );
+                  })()}
                   {!soloLectura && <td></td>}
                 </tr>
               </tfoot>
@@ -5012,7 +5131,13 @@ function fmtHorasTurno(min) {
   return `${Number.isInteger(h) ? h : h.toFixed(1).replace('.', ',')} h`;
 }
 
-function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especialidad, servicioId, agendaId, vigenciaDesde, vigenciaHasta, profesionales, bloques, cnePct, atenciones, onEditarCne, onEditarAtenciones, onDescartar, onGuardarBorrador, onCerrar, onEnviar, onAgregarProfesional, onEliminarProfesional, onRenombrarProfesional, onLimpiarProfesional, onAgregarBloque, onAgregarTurno, onEditarBloque, onEliminarBloque }) {
+// Agenda que arma el referente de programación: sin jefe de servicio a cargo (proceso o unidad que
+// recién empieza a planificarse) y aún en borrador o rechazada. Mismo criterio que el servidor.
+function agendaDelReferente(agenda, role) {
+  return role === 'referente_programacion' && !!agenda?.sinJefeAsignado && ['borrador', 'rechazada'].includes(agenda.estado);
+}
+
+function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente = false, esNueva, especialidad, servicioId, agendaId, vigenciaDesde, vigenciaHasta, profesionales, bloques, cnePct, atenciones, onEditarCne, onEditarAtenciones, onDescartar, onGuardarBorrador, onCerrar, onEnviar, onAgregarProfesional, onEliminarProfesional, onRenombrarProfesional, onLimpiarProfesional, onAgregarBloque, onAgregarTurno, onEditarBloque, onEliminarBloque }) {
   const [activoId, setActivoId] = useState(profesionales[0]?.id || null);
   const [dialogo, setDialogo] = useState(null);
   const [soloBecados, setSoloBecados] = useState(false);
@@ -5037,7 +5162,7 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
     return () => { cancelled = true; };
   }, [servicioId, vigenciaDesde]);
 
-  const puedeEditarTurno = role === 'jefe_servicio' || role === 'admin';
+  const puedeEditarTurno = role === 'jefe_servicio' || role === 'admin' || gestionaReferente;
   // Sin esto, un servicio que todavía no tiene ninguna rotación cargada nunca podría mostrar el
   // botón "Nueva rotación" — el jefe de servicio necesita ver la pestaña para poder crear la
   // primera. Un usuario de solo lectura solo la ve si ya hay turno real cargado.
@@ -5061,7 +5186,7 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
       setEstadoGuardado(null);
     }
   }
-  const soloLectura = !(role === 'jefe_servicio' && estado === 'borrador') && !modoCorreccion;
+  const soloLectura = !(role === 'jefe_servicio' && estado === 'borrador') && !gestionaReferente && !modoCorreccion;
   const hayBecados = profesionales.some((p) => p.nivelFormacion);
   const profesionalesListados = soloBecados ? profesionales.filter((p) => p.nivelFormacion) : profesionales;
   // Topes de horario por profesional (bloques que se superponen el mismo día).
@@ -5120,7 +5245,7 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
           )}
           {!soloLectura && !modoCorreccion && (
             <button onClick={enviarConRevision} style={{ background: '#4C7C74' }} className="flex items-center gap-1.5 text-white text-xs font-medium px-3 py-1.5 rounded-lg">
-              <Send size={13} /> Enviar a Referente
+              <Send size={13} /> {gestionaReferente ? 'Enviar a revisión' : 'Enviar a Referente'}
             </button>
           )}
           {modoCorreccion ? (
@@ -5201,7 +5326,7 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
               </button>
               {!soloLectura && (
                 <button
-                  onClick={() => setDialogo({ tipo: 'editar', profesionalId: p.id, nombreInicial: p.nombre, tipoInicial: p.tipo, nivelFormacionInicial: p.nivelFormacion, tieneTurnoInicial: p.tieneTurno, rutInicial: p.rut, especialidadInicial: p.especialidad })}
+                  onClick={() => setDialogo({ tipo: 'editar', profesionalId: p.id, nombreInicial: p.nombre, tipoInicial: p.tipo, nivelFormacionInicial: p.nivelFormacion, tieneTurnoInicial: p.tieneTurno, rutInicial: p.rut, especialidadInicial: p.especialidad, contratoInicial: p.contrato })}
                   className="pr-2 text-slate-400 hover:text-[#4C7C74]"
                   title="Editar"
                 >
@@ -5276,8 +5401,8 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
           titulo="Nuevo profesional"
           especialidadServicio={especialidad}
           onCancelar={() => setDialogo(null)}
-          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf) => {
-            const nuevoId = await onAgregarProfesional(nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf);
+          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => {
+            const nuevoId = await onAgregarProfesional(nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato);
             setActivoId(nuevoId);
             setDialogo(null);
           }}
@@ -5292,10 +5417,11 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
           tieneTurnoInicial={dialogo.tieneTurnoInicial}
           rutInicial={dialogo.rutInicial}
           especialidadInicial={dialogo.especialidadInicial}
+          contratoInicial={dialogo.contratoInicial}
           especialidadServicio={especialidad}
           onCancelar={() => setDialogo(null)}
-          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf) => {
-            await onRenombrarProfesional(dialogo.profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf);
+          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => {
+            await onRenombrarProfesional(dialogo.profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato);
             setDialogo(null);
           }}
         />
@@ -5335,13 +5461,119 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, esNueva, especial
   );
 }
 
-function AgendaDetail({ agenda, role, onClose, onAction, onGenerarResumen, resumenLoading, onAbrirEditor }) {
+// Trabajo sin conexión: descarga una copia HTML del editor con la agenda, y carga de vuelta el
+// mismo archivo HTML que el equipo guardó con los cambios dentro.
+function TrabajoSinConexion({ agenda, puedeCargar, onAgendaActualizada }) {
+  const [estado, setEstado] = useState(null); // { tipo: 'ok'|'error'|'cargando'|'conflicto', texto, archivo }
+  const inputRef = useRef(null);
+  const mensajeError = (err) => { try { return JSON.parse(err.message).error || err.message; } catch { return err.message; } };
+
+  async function descargar() {
+    setEstado({ tipo: 'cargando', texto: 'Preparando la copia…' });
+    try {
+      const { blob, nombre } = await descargarAgendaOffline(agenda.id);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = nombre;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      setEstado({ tipo: 'ok', texto: `Descargado «${nombre}». Ábralo con doble clic (Chrome o Edge); funciona sin internet.` });
+    } catch (err) {
+      setEstado({ tipo: 'error', texto: mensajeError(err) || 'No se pudo descargar.' });
+    }
+  }
+
+  async function cargar(contenido, forzar = false) {
+    setEstado({ tipo: 'cargando', texto: 'Cargando el trabajo…' });
+    try {
+      const nueva = await cargarTrabajoOffline(agenda.id, contenido, forzar);
+      onAgendaActualizada?.(nueva);
+      setEstado({ tipo: 'ok', texto: `Listo: ${nueva.profesionales.length} profesionales y ${nueva.bloquesProf.length} bloques cargados. Quedó registrado en el historial.` });
+    } catch (err) {
+      let datos = null;
+      try { datos = JSON.parse(err.message); } catch { /* texto plano */ }
+      if (err.status === 409 && datos?.conflicto) {
+        setEstado({ tipo: 'conflicto', contenido, texto: `La agenda cambió en la plataforma después de descargar la copia (${datos.descargada || 'fecha desconocida'}). Si carga el archivo, esos cambios se reemplazan.` });
+      } else {
+        setEstado({ tipo: 'error', texto: datos?.error || err.message || 'No se pudo cargar.' });
+      }
+    }
+  }
+
+  async function elegirArchivo(e) {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    // Lo normal: la misma página HTML que el equipo guardó (los datos van dentro).
+    const texto = await f.text();
+    let datos;
+    let contenido;
+    try {
+      if (texto.trimStart().startsWith('<')) {
+        const m = /<script id="datos-agenda" type="application\/json">([\s\S]*?)<\/script>/.exec(texto);
+        if (!m) throw new Error();
+        const d = JSON.parse(m[1]);
+        datos = { externalId: d.base?.externalId, servicio: d.agenda?.servicio, profesionales: d.agenda?.profesionales, bloquesProf: d.agenda?.bloquesProf, guardado: d.trabajo?.guardadoTexto, cambios: d.trabajo?.cambios || 0 };
+        contenido = { html: texto };
+      } else {
+        const a = JSON.parse(texto);
+        datos = { ...a, guardado: a.exportado };
+        contenido = { archivo: a };
+      }
+    } catch {
+      setEstado({ tipo: 'error', texto: 'El archivo no es una agenda descargada de la plataforma para trabajar sin conexión.' });
+      return;
+    }
+    if (datos.externalId && String(datos.externalId) !== String(agenda.id)) {
+      setEstado({ tipo: 'error', texto: `Ese archivo es de otra agenda (${datos.servicio || datos.externalId}).` });
+      return;
+    }
+    const sinCambios = contenido.html && !datos.cambios ? '\n\nOjo: el archivo no tiene cambios guardados por el equipo (es la copia tal como se descargó).' : '';
+    if (!window.confirm(`Se reemplazarán los profesionales y bloques de esta agenda por los del archivo: ${datos.profesionales?.length ?? 0} profesionales y ${datos.bloquesProf?.length ?? 0} bloques${datos.guardado ? `, guardado por el equipo el ${datos.guardado}` : ''}.${sinCambios}\n\n¿Continuar?`)) return;
+    cargar(contenido);
+  }
+
+  const colores = { ok: 'bg-[#EBF5F2] text-[#2F6C5D]', error: 'bg-[#FBEEE8] text-[#B6522F]', cargando: 'bg-slate-50 text-slate-500', conflicto: 'bg-[#FDF3DC] text-[#8A5A00]' };
+  return (
+    <div className="mt-2 bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+      <div className="text-xs text-slate-600">
+        <b>Trabajar sin conexión:</b> descargue la agenda como archivo HTML para que el equipo la programe sin internet (guarda los cambios en el mismo archivo) y, cuando se lo devuelvan, cárguelo aquí.
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={descargar} disabled={estado?.tipo === 'cargando'} className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+          <Download size={13} /> Descargar copia (HTML)
+        </button>
+        {puedeCargar && (
+          <button onClick={() => inputRef.current?.click()} disabled={estado?.tipo === 'cargando'} className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-[#4C7C74] text-[#4C7C74] hover:bg-[#EBF5F2] disabled:opacity-50">
+            <Upload size={13} /> Cargar trabajo sin conexión
+          </button>
+        )}
+        <input ref={inputRef} type="file" accept=".html,.htm,.json,text/html,application/json" className="hidden" onChange={elegirArchivo} />
+      </div>
+      {estado && (
+        <div className={`text-[11px] rounded-lg px-2.5 py-1.5 ${colores[estado.tipo]}`}>
+          {estado.tipo === 'cargando' && <Loader2 size={11} className="inline animate-spin mr-1" />}
+          {estado.texto}
+          {estado.tipo === 'conflicto' && (
+            <span className="block mt-1.5 space-x-3">
+              <button onClick={() => cargar(estado.contenido, true)} className="font-semibold underline">Cargar de todas formas</button>
+              <button onClick={() => setEstado(null)} className="underline">Cancelar</button>
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AgendaDetail({ agenda, role, onClose, onAction, onGenerarResumen, resumenLoading, onAbrirEditor, onAgendaActualizada }) {
   const chartProceso = PROCESOS_CAT.map((p) => ({ proceso: p, horas: agenda.horas[p] || 0 }));
   const chartTrazadoras = horasPorActividad(agenda.bloquesProf).slice(0, 10);
   const total = totalHorasAgenda(agenda.horas);
   const rendimiento = total > 0 ? (agenda.atenciones / total).toFixed(2) : '0.00';
+  const gestionaReferente = agendaDelReferente(agenda, role);
   const puedeEditar = (agenda.estado === 'borrador' && role === 'jefe_servicio')
-    || (agenda.estado === 'enviada' && role === 'referente_programacion');
+    || (agenda.estado === 'enviada' && role === 'referente_programacion')
+    || gestionaReferente;
   const cuposSemanalesAgenda = agenda.bloquesProf.filter((b) => !b.esTurno).reduce((s, b) => s + (b.rendimiento || 0) * (b.duracionMin / 60), 0);
   const produccionAnual = Math.round(cuposSemanalesAgenda * SEMANAS_POR_ANIO * (1 - AUSENTISMO_PCT / 100));
   const [extendiendo, setExtendiendo] = useState(false);
@@ -5523,6 +5755,11 @@ function AgendaDetail({ agenda, role, onClose, onAction, onGenerarResumen, resum
                 {puedeEditar ? 'Abrir editor' : 'Ver programación'}
               </button>
             </div>
+            <TrabajoSinConexion
+              agenda={agenda}
+              puedeCargar={puedeEditar || role === 'admin' || (role === 'jefe_servicio' && agenda.estado === 'rechazada')}
+              onAgendaActualizada={onAgendaActualizada}
+            />
           </div>
           {puedeEditar && (
             <label className="text-xs text-slate-600 font-medium block">
@@ -5538,6 +5775,11 @@ function AgendaDetail({ agenda, role, onClose, onAction, onGenerarResumen, resum
         </div>
 
         <div className="sticky bottom-0 bg-white border-t border-slate-200 px-5 py-3.5 flex flex-wrap gap-2">
+          {gestionaReferente && (
+            <button onClick={() => onAction(agenda.estado === 'rechazada' ? 'reenviar' : 'enviar', agenda)} style={{ background: '#4C7C74' }} className="flex items-center gap-1.5 text-white text-sm font-medium px-3.5 py-2 rounded-lg" title="Pasa a «Enviada» para revisarla y aprobarla">
+              <Send size={14} /> Enviar a revisión
+            </button>
+          )}
           {role === 'jefe_servicio' && agenda.estado === 'borrador' && (
             <button onClick={() => onAction('enviar', agenda)} style={{ background: '#4C7C74' }} className="flex items-center gap-1.5 text-white text-sm font-medium px-3.5 py-2 rounded-lg">
               <Send size={14} /> Enviar a Referente
@@ -5588,30 +5830,104 @@ function formatoFechaCorta(iso) {
   return new Date(y, m - 1, d).toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate }) {
-  const [vigenciaDesde, setVigenciaDesde] = useState('');
-  const [vigenciaHasta, setVigenciaHasta] = useState('');
-  const [usarBase, setUsarBase] = useState(!!agendaBase);
+const NUEVO_SERVICIO = '__nuevo__';
+
+// role jefe_servicio: su servicio, fijo. Referente/admin: eligen el servicio o crean un proceso o
+// unidad que aún no tiene planificación (ej. Gestión de Camas, Unidad Prequirúrgica).
+function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate, role = 'jefe_servicio', servicios = [], agendas = [], periodo, onRefrescarServicios, programaFijo = null }) {
+  const eligeServicio = role !== 'jefe_servicio';
+  const [servicioElegido, setServicioElegido] = useState(eligeServicio ? '' : servicio);
+  // Programación de la unidad (médica o de enfermería). Un jefe con jefatura de una sola la tiene fija.
+  const [programa, setPrograma] = useState(programaFijo || 'MEDICA');
+  const [nuevoNombre, setNuevoNombre] = useState('');
+  const [nuevaEspecialidad, setNuevaEspecialidad] = useState('No Aplica');
+  const [responsable, setResponsable] = useState('');
+  const [vigenciaDesde, setVigenciaDesde] = useState(eligeServicio && periodo ? `${periodo}-01-01` : '');
+  const [vigenciaHasta, setVigenciaHasta] = useState(eligeServicio && periodo ? `${periodo}-12-31` : '');
   const [creando, setCreando] = useState(false);
-  const clonBaseRef = useRef(agendaBase ? clonarProfesionalesYBloques(agendaBase) : null);
+  const [error, setError] = useState('');
+  const esNuevo = servicioElegido === NUEVO_SERVICIO;
+  // Última versión del servicio elegido y de la misma programación (de cualquier periodo), para partir desde ella.
+  const base = useMemo(() => {
+    const nombre = eligeServicio ? servicioElegido : servicio;
+    if (!nombre || esNuevo) return null;
+    return agendas.filter((a) => a.servicio === nombre && !a.pendienteConfirmar && programaDe(a) === programa)
+      .sort((a, b) => b.lastUpdated - a.lastUpdated)[0] || null;
+  }, [eligeServicio, servicio, servicioElegido, esNuevo, agendas, programa]);
+  const [usarBase, setUsarBase] = useState(!!agendaBase);
+  useEffect(() => { if (eligeServicio) setUsarBase(false); }, [servicioElegido, eligeServicio]);
+  useEffect(() => { if (!base) setUsarBase(false); }, [base]);
+  // Programaciones que ya tienen agenda en el periodo, por servicio.
+  const programasEnPeriodo = useMemo(() => {
+    const m = new Map();
+    agendas.filter((a) => (a.periodo ?? periodo) === periodo).forEach((a) => {
+      if (!m.has(a.servicio)) m.set(a.servicio, new Set());
+      m.get(a.servicio).add(programaDe(a));
+    });
+    return m;
+  }, [agendas, periodo]);
+  const nombreActual = eligeServicio ? servicioElegido : servicio;
+  const yaTieneEsta = programasEnPeriodo.get(nombreActual)?.has(programa);
+  // Todas las especialidades del catálogo de actividades (más las que ya usan los servicios).
+  const [especialidadesCatalogo, setEspecialidadesCatalogo] = useState([]);
+  useEffect(() => {
+    if (!eligeServicio) return undefined;
+    let cancelado = false;
+    fetchCatalogSpecialties().then((l) => { if (!cancelado) setEspecialidadesCatalogo(l || []); }).catch(() => {});
+    return () => { cancelado = true; };
+  }, [eligeServicio]);
+  const especialidades = useMemo(
+    () => [...new Set(['No Aplica', ...especialidadesCatalogo, ...servicios.map((s) => s.specialtyCatalog)].filter(Boolean))]
+      .sort((a, b) => (a === 'No Aplica' ? -1 : b === 'No Aplica' ? 1 : a.localeCompare(b, 'es'))),
+    [especialidadesCatalogo, servicios],
+  );
+  const nombreServicio = esNuevo ? nuevoNombre.trim() : servicioElegido;
+  const jefe = eligeServicio ? (responsable.trim() || 'Referente de Programación') : jefeNombre;
 
   function toggleUsarBase(checked) {
     setUsarBase(checked);
   }
 
+  // La lista de servicios se actualiza al abrir (otro usuario pudo haber creado uno).
+  useEffect(() => { if (eligeServicio) onRefrescarServicios?.().catch(() => {}); }, [eligeServicio]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Si el nombre ya existe, se deja elegido ese servicio en vez de solo avisar.
+  async function elegirExistente(nombre) {
+    const lista = (await onRefrescarServicios?.().catch(() => null)) || servicios;
+    const existente = lista.find((s) => claveActividad(s.name) === claveActividad(nombre));
+    if (existente) {
+      setServicioElegido(existente.name);
+      setError(`"${existente.name}" ya existe: quedó elegido en la lista. Revisa y presiona «Crear agenda».`);
+      return true;
+    }
+    return false;
+  }
+
   async function handleCrear() {
-    const profesionales = usarBase && clonBaseRef.current ? clonBaseRef.current.profesionales : [];
-    const bloques = usarBase && clonBaseRef.current ? clonBaseRef.current.bloques : [];
+    setError('');
+    if (esNuevo && servicios.some((s) => claveActividad(s.name) === claveActividad(nuevoNombre))) {
+      await elegirExistente(nuevoNombre);
+      return;
+    }
+    const clon = usarBase && base ? clonarProfesionalesYBloques(base) : null;
+    const profesionales = clon ? clon.profesionales : [];
+    const bloques = clon ? clon.bloques : [];
     const vigenciaLabel = vigenciaDesde && vigenciaHasta
       ? `${formatoFechaCorta(vigenciaDesde)} – ${formatoFechaCorta(vigenciaHasta)}`
       : (vigenciaDesde ? `Desde ${formatoFechaCorta(vigenciaDesde)}` : 'Vigencia sin definir');
     setCreando(true);
     try {
-      await onCreate(servicio, jefeNombre, horasDesdeBloquesProf(bloques), vigenciaLabel, null, null, distribucionDesdeBloquesProf(bloques), profesionales, bloques, vigenciaDesde, vigenciaHasta);
+      await onCreate(nombreServicio, jefe, horasDesdeBloquesProf(bloques), vigenciaLabel, null, null, distribucionDesdeBloquesProf(bloques), profesionales, bloques, vigenciaDesde, vigenciaHasta,
+        esNuevo ? { nombre: nuevoNombre.trim(), especialidad: nuevaEspecialidad.trim() || 'No Aplica' } : null, programa);
+    } catch (err) {
+      const mensaje = err?.message || 'No se pudo crear la agenda.';
+      if (!(esNuevo && /ya existe/i.test(mensaje) && await elegirExistente(nuevoNombre))) setError(mensaje);
     } finally {
       setCreando(false);
     }
   }
+  const listo =!!vigenciaDesde && !!nombreServicio && !creando;
+  const agendaBase_ = base;
 
   return (
     <div className="fixed inset-0 flex items-center justify-center z-50 p-4" style={{ background: 'rgba(30,46,51,0.45)' }} onClick={onClose}>
@@ -5621,15 +5937,101 @@ function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate 
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700"><X size={18} /></button>
         </div>
         <div className="space-y-3 px-5 overflow-y-auto flex-1">
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="text-xs text-slate-600 font-medium block">
-              Servicio
-              <div className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-500">{servicio}</div>
+          {eligeServicio ? (
+            <>
+              <label className="text-xs text-slate-600 font-medium block">
+                Servicio, proceso o unidad
+                <select
+                  value={servicioElegido}
+                  onChange={(e) => setServicioElegido(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#4C7C74]/40"
+                >
+                  <option value="">Elegir…</option>
+                  <option value={NUEVO_SERVICIO}>+ Nuevo proceso o unidad (aún sin planificación)</option>
+                  {servicios.map((s) => (
+                    <option key={s.name} value={s.name}>
+                      {s.name}{programasEnPeriodo.has(s.name)
+                        ? ` (ya tiene ${[...programasEnPeriodo.get(s.name)].map((p) => PROGRAMAS_AGENDA[p].corto.toLowerCase()).join(' y ')} ${periodo})`
+                        : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {esNuevo && (
+                <div className="space-y-2.5 rounded-lg border border-[#4C7C74]/30 bg-[#F3F8F6] p-2.5">
+                  <label className="text-xs text-slate-600 font-medium block">
+                    Nombre del proceso o unidad
+                    <input
+                      autoFocus
+                      value={nuevoNombre}
+                      onChange={(e) => setNuevoNombre(e.target.value)}
+                      placeholder="Ej. Gestión de Camas, Unidad Prequirúrgica"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#4C7C74]/40"
+                    />
+                  </label>
+                  <label className="text-xs text-slate-600 font-medium block">
+                    Especialidad del catálogo
+                    <select
+                      value={nuevaEspecialidad}
+                      onChange={(e) => setNuevaEspecialidad(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#4C7C74]/40"
+                    >
+                      {especialidades.map((e) => <option key={e} value={e}>{e}</option>)}
+                    </select>
+                    <span className="block text-[10px] text-slate-400 font-normal">{especialidades.length} especialidades del catálogo</span>
+                    <span className="text-[10px] text-slate-400 font-normal">Define qué actividades del catálogo se ofrecen. «No Aplica» = actividades transversales de cada profesión (ej. gestión de camas, prequirúrgica).</span>
+                  </label>
+                </div>
+              )}
+              <label className="text-xs text-slate-600 font-medium block">
+                Responsable o jefatura <span className="font-normal text-slate-400">(opcional)</span>
+                <input
+                  value={responsable}
+                  onChange={(e) => setResponsable(e.target.value)}
+                  placeholder="Referente de Programación"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#4C7C74]/40"
+                />
+              </label>
+              <div className="text-[11px] text-slate-500 bg-slate-50 rounded-lg px-2.5 py-2">
+                La agenda queda a tu cargo: puedes editarla en borrador y enviarla a revisión. Si después se asigna un jefe de servicio, pasa a gestionarla él.
+              </div>
+            </>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="text-xs text-slate-600 font-medium block">
+                Servicio
+                <div className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-500">{servicio}</div>
+              </div>
+              <div className="text-xs text-slate-600 font-medium block">
+                Jefe de Servicio
+                <div className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-500">{jefeNombre} <span className="text-[10px] text-slate-400">(tu sesión)</span></div>
+              </div>
             </div>
-            <div className="text-xs text-slate-600 font-medium block">
-              Jefe de Servicio
-              <div className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-500">{jefeNombre} <span className="text-[10px] text-slate-400">(tu sesión)</span></div>
-            </div>
+          )}
+          <div className="text-xs text-slate-600 font-medium block">
+            Programación
+            {programaFijo ? (
+              <div className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-500">
+                {PROGRAMAS_AGENDA[programaFijo].etiqueta} <span className="text-[10px] text-slate-400">(tu jefatura)</span>
+              </div>
+            ) : (
+              <div className="mt-1 grid grid-cols-2 gap-1.5">
+                {Object.entries(PROGRAMAS_AGENDA).map(([id, p]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setPrograma(id)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-sm ${programa === id ? 'border-[#4C7C74] bg-[#EBF5F2] text-[#2F6C5D] font-medium' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    {p.corto}
+                  </button>
+                ))}
+              </div>
+            )}
+            <span className="block mt-1 text-[10px] text-slate-400 font-normal">Una unidad puede tener la programación médica y la de enfermería, cada una con su propia jefatura.</span>
+            {yaTieneEsta && (
+              <span className="block mt-1 text-[11px] text-amber-700 font-normal">Esta unidad ya tiene una {PROGRAMAS_AGENDA[programa].etiqueta.toLowerCase()} {periodo}: se creará una segunda.</span>
+            )}
           </div>
           <div className="text-xs text-slate-600 font-medium block">Vigencia de la agenda</div>
           <div className="grid grid-cols-2 gap-2.5">
@@ -5645,22 +6047,23 @@ function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate 
             </label>
           </div>
 
-          {agendaBase ? (
+          {agendaBase_ ? (
             <label className="flex items-start gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-lg p-2.5 cursor-pointer">
               <input type="checkbox" checked={usarBase} onChange={(e) => toggleUsarBase(e.target.checked)} className="mt-0.5" />
               <span>
-                Comenzar desde la última versión ({agendaBase.mes}, v{agendaBase.version}) — {agendaBase.profesionales.length} profesional{agendaBase.profesionales.length === 1 ? '' : 'es'} y {agendaBase.bloquesProf.length} actividades ya cargadas, listas para ajustar.
+                Comenzar desde la última versión ({agendaBase_.mes}, v{agendaBase_.version}) — {agendaBase_.profesionales.length} profesional{agendaBase_.profesionales.length === 1 ? '' : 'es'} y {agendaBase_.bloquesProf.length} actividades ya cargadas, listas para ajustar.
               </span>
             </label>
-          ) : (
+          ) : nombreServicio ? (
             <div className="text-[11px] text-slate-400 italic">No hay una versión anterior de este servicio; la programación partirá en blanco.</div>
-          )}
+          ) : null}
+          {error && <div className="text-[11px] text-[#B6522F] bg-[#FBEEE8] rounded-lg px-2.5 py-1.5">{error}</div>}
 
           <div className="text-[11px] text-slate-400 pb-1">El %CNE y las atenciones se completan más adelante, dentro del editor de programación. Al crear la agenda se abrirá directamente para ingresar o ajustar la agenda de cada especialista.</div>
         </div>
         <div className="px-5 py-4 shrink-0 border-t border-slate-100">
           <button
-            disabled={!vigenciaDesde || creando}
+            disabled={!listo}
             onClick={handleCrear}
             style={{ background: '#4C7C74' }}
             className="w-full flex items-center justify-center gap-1.5 text-white text-sm font-medium py-2.5 rounded-lg disabled:opacity-60"
@@ -5670,7 +6073,7 @@ function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate 
           </button>
           {creando && usarBase && (
             <div className="text-[10px] text-slate-400 text-center mt-1.5">
-              Copiando {clonBaseRef.current?.bloques.length || 0} actividades de la versión anterior, puede tardar unos segundos.
+              Copiando {agendaBase_?.bloquesProf.length || 0} actividades de la versión anterior, puede tardar unos segundos.
             </div>
           )}
         </div>
@@ -6340,7 +6743,8 @@ function HistorialAgendasTab({ agendas, onAbrir }) {
   );
 }
 
-function UsuariosAdminTab({ users, services, onCreateUser }) {
+function UsuariosAdminTab({ users, services, onCreateUser, onUpdateUser }) {
+  const [programaJefe, setProgramaJefe] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('demo123');
@@ -6367,6 +6771,7 @@ function UsuariosAdminTab({ users, services, onCreateUser }) {
         password,
         role,
         serviceId: role === 'jefe_servicio' ? serviceId : null,
+        programa: role === 'jefe_servicio' ? (programaJefe || null) : null,
       });
       setName('');
       setEmail('');
@@ -6418,6 +6823,16 @@ function UsuariosAdminTab({ users, services, onCreateUser }) {
                 </select>
               </label>
             )}
+            {role === 'jefe_servicio' && (
+              <label className="block text-xs font-medium text-slate-600">
+                Jefatura de
+                <select value={programaJefe} onChange={(e) => setProgramaJefe(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white">
+                  <option value="">Todas las programaciones del servicio</option>
+                  {Object.entries(PROGRAMAS_AGENDA).map(([id, p]) => <option key={id} value={id}>Solo {p.etiqueta.toLowerCase()}</option>)}
+                </select>
+                <span className="block mt-1 text-[11px] font-normal text-slate-400">Si la unidad tiene una jefatura de enfermería aparte, cada jefe ve y edita solo su programación.</span>
+              </label>
+            )}
             {error && <div className="rounded-xl bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
             {feedback && <div className="rounded-xl bg-[#EBF5F2] px-3 py-2 text-xs text-[#2F6C5D]">{feedback}</div>}
             <button
@@ -6447,6 +6862,17 @@ function UsuariosAdminTab({ users, services, onCreateUser }) {
                   <div className="text-right">
                     <div className="text-xs font-medium text-slate-600">{ROLES[user.role]?.label || user.role}</div>
                     <div className="text-[11px] text-slate-400">{user.serviceName || 'Sin servicio'}</div>
+                    {user.role === 'jefe_servicio' && (
+                      <select
+                        value={user.programa || ''}
+                        onChange={(e) => onUpdateUser?.(user.id, { programa: e.target.value || null }).catch((err) => setError(err.message || 'No se pudo actualizar.'))}
+                        title="Programación a cargo"
+                        className="mt-1 rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600"
+                      >
+                        <option value="">Todas las programaciones</option>
+                        {Object.entries(PROGRAMAS_AGENDA).map(([id, p]) => <option key={id} value={id}>Solo {p.corto.toLowerCase()}</option>)}
+                      </select>
+                    )}
                   </div>
                 </div>
               </div>
@@ -6470,6 +6896,15 @@ const DISPOSITIVOS_RRHH = [
   { id: 'CESAM_CIAS', nombre: 'CESAM Las Compañías', corto: 'CESAM Las Compañías', deis: 201326 },
   { id: 'ODONTOLOGIA', nombre: 'Odontología', corto: 'Odontología', deis: 105100 },
 ];
+// Marcas de la nómina (igual que TIPOS_SIN_AGENDA en server/lib/resumenMinisterial.js): a qué
+// actividad van las horas de contrato que el profesional no tiene en ninguna agenda.
+const MARCAS_RRHH = {
+  DIRECTIVO: { etiqueta: 'Cargo directivo', corto: 'Directivo', horas: 'gestión', estado: 'Gestión organizacional', actividad: 'Gestión Organizacional', color: '#6B5CA5', fondo: '#EFEBF8', pedir: 'Cargo directivo' },
+  NO_CLINICO: { etiqueta: 'Área no clínica', corto: 'No clínico', horas: 'administrativas', estado: 'Actividades administrativas', actividad: 'actividades administrativas (OANC / Otras No Clínicas)', color: '#4A6C8C', fondo: '#E8EEF4', pedir: 'Cargo o unidad no clínica' },
+  GESTION_CAMAS: { etiqueta: 'Gestión de camas', corto: 'Gestión camas', horas: 'gestión camas', estado: 'Gestión de camas', actividad: 'Gestión de camas (Hospitalizado)', color: '#3F7F6E', fondo: '#E6F2EE', pedir: 'Cargo o unidad (ej. Unidad de Gestión de Camas)' },
+  GESTION_PREQUIRURGICA: { etiqueta: 'Gestión prequirúrgica', corto: 'Prequirúrgica', horas: 'prequirúrgica', estado: 'Gestión prequirúrgica', actividad: 'Gestión prequirúrgica (Quirúrgico)', color: '#3F7F6E', fondo: '#E6F2EE', pedir: 'Cargo o unidad (ej. Unidad Prequirúrgica)' },
+  GESTION_TABLA: { etiqueta: 'Gestión tabla quirúrgica', corto: 'Tabla quirúrgica', horas: 'tabla quirúrgica', estado: 'Gestión tabla quirúrgica', actividad: 'Gestión tabla quirúrgica (Quirúrgico)', color: '#3F7F6E', fondo: '#E6F2EE', pedir: 'Cargo o unidad' },
+};
 const HR_PLANTAS = ['TODAS', 'MEDICOS', 'PROFESIONALES', 'ODONTOLOGOS', 'FARMACEUTICOS'];
 const HR_PLANTA_LABEL = { TODAS: 'Todos los profesionales', MEDICOS: 'Médicos', PROFESIONALES: 'Profesionales', ODONTOLOGOS: 'Odontólogos', FARMACEUTICOS: 'Farmacéuticos' };
 
@@ -6477,7 +6912,205 @@ const HR_PLANTA_LABEL = { TODAS: 'Todos los profesionales', MEDICOS: 'Médicos',
 // (ley 19.664, sumadas entre TODOS los servicios donde aparece la persona) vs. horas
 // programadas (bloques de jornada ya cargados). El cruce se hace por RUT cuando el profesional
 // ya lo tiene guardado; si no, cae a coincidencia por nombre (marcada aparte, menos confiable).
-function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar }) {
+// Profesión del catálogo que corresponde al cargo de Dotación (ej. "ENFERMERA" -> "Enfermero(a)").
+// Solo una sugerencia: se puede cambiar en el diálogo antes de agregar.
+function adivinarProfesion(persona, profesiones) {
+  const raiz = (t) => claveActividad(String(t).split(/[\s(]/)[0]).slice(0, 6);
+  const texto = claveActividad(`${persona.cargo || ''} ${(persona.funciones || []).join(' ')}`);
+  if (persona.planta === 'MEDICOS') {
+    const medico = profesiones.find((p) => raiz(p).startsWith('medic'));
+    if (medico) return medico;
+  }
+  const odonto = /dentista|odonto/.test(texto) && profesiones.find((p) => raiz(p).startsWith('odonto'));
+  if (odonto) return odonto;
+  // La que aparece primero en el cargo ("TECNOLOGO MEDICO" es tecnólogo, no médico).
+  let mejor = '';
+  let posMejor = Infinity;
+  for (const p of profesiones) {
+    const r = raiz(p);
+    const pos = r.length >= 5 ? texto.indexOf(r) : -1;
+    if (pos >= 0 && pos < posMejor) { mejor = p; posMejor = pos; }
+  }
+  return mejor;
+}
+
+// Agrega funcionarios de la nómina de Dotación a una agenda del periodo, como profesionales sin
+// bloques (vinculados por RUT). Después cada jefatura les arma la programación en el editor.
+function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar }) {
+  const [profesiones, setProfesiones] = useState([]);
+  const [especialidades, setEspecialidades] = useState({}); // tipo -> [especialidades]
+  const [filas, setFilas] = useState(() => personas.map((p) => ({ ...p, tipo: '', especialidad: '' })));
+  const [busqueda, setBusqueda] = useState('');
+  const [agendaId, setAgendaId] = useState('');
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    fetchCatalogProfessions()
+      .then((lista) => {
+        const profs = lista?.length ? lista : TIPOS_PROFESIONAL;
+        setProfesiones(profs);
+        setFilas((prev) => prev.map((f) => ({ ...f, tipo: f.tipo || adivinarProfesion(f, profs) })));
+      })
+      .catch(() => setProfesiones(TIPOS_PROFESIONAL));
+  }, []);
+
+  const tipos = [...new Set(filas.map((f) => f.tipo).filter(Boolean))].join('|');
+  useEffect(() => {
+    tipos.split('|').filter((t) => t && !especialidades[t]).forEach((t) => {
+      fetchCatalogSpecialties(t)
+        .then((lista) => setEspecialidades((prev) => ({ ...prev, [t]: (lista || []).filter((e) => e !== 'No Aplica') })))
+        .catch(() => setEspecialidades((prev) => ({ ...prev, [t]: [] })));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tipos]);
+
+  const q = claveActividad(busqueda);
+  const opciones = agendas
+    .filter((a) => !q || claveActividad(`${a.servicio} ${a.especialidad || ''} ${a.grupo || ''}`).includes(q))
+    .sort((a, b) => a.servicio.localeCompare(b.servicio, 'es'));
+  const elegida = agendas.find((a) => String(a.id) === String(agendaId));
+  const yaEstan = (a) => filas.filter((f) => (a.profesionales || []).some((p) => p.rut && String(p.rut) === String(f.rut)));
+  const aAgregar = elegida ? filas.filter((f) => !yaEstan(elegida).includes(f)) : filas;
+  const listo = elegida && aAgregar.length > 0 && aAgregar.every((f) => f.tipo);
+
+  async function confirmar() {
+    setGuardando(true);
+    setError('');
+    try {
+      await onAgregar(elegida.id, aAgregar);
+      onCerrar();
+    } catch (err) {
+      setError(err.status === 403
+        ? `No tienes permiso para modificar ${elegida.servicio} en su estado actual (${ESTADOS[elegida.estado]?.label || elegida.estado}).`
+        : err.message || 'No se pudo agregar a la agenda.');
+    } finally {
+      setGuardando(false);
+    }
+  }
+
+  const cambiarFila = (rut, cambios) => setFilas((prev) => prev.map((f) => (f.rut === rut ? { ...f, ...cambios } : f)));
+
+  return (
+    <div className="fixed inset-0 flex items-center justify-center z-[80] p-4" style={{ background: 'rgba(30,46,51,0.5)' }} onClick={() => !guardando && onCerrar()}>
+      <div className="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="px-4 pt-4 pb-2 flex items-start justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">
+              Agregar {filas.length === 1 ? 'funcionario' : `${filas.length} funcionarios`} a una agenda {periodo || ''}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Quedan en la agenda vinculados a Dotación por RUT y sin bloques; la jefatura les arma la programación en el editor.
+            </div>
+          </div>
+          <button onClick={onCerrar} disabled={guardando} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
+        </div>
+
+        <div className="px-4 overflow-auto space-y-3 pb-3">
+          <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+            {filas.map((f) => {
+              const repetido = elegida && yaEstan(elegida).includes(f);
+              return (
+                <div key={f.rut} className={`px-2.5 py-2 flex items-center gap-2 flex-wrap ${repetido ? 'opacity-50' : ''}`}>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium text-slate-800 truncate">{f.nombre}</div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      RUT {f.rut}-{f.dv}{f.cargo ? ` · ${f.cargo}` : ''}{f.unidad ? ` · ${f.unidad}` : ''}
+                      {repetido && <span className="ml-1 text-[#B6522F] font-medium">· ya está en esta agenda (se omite)</span>}
+                    </div>
+                  </div>
+                  <select
+                    value={f.tipo}
+                    onChange={(e) => cambiarFila(f.rut, { tipo: e.target.value, especialidad: '' })}
+                    className={`text-[11px] rounded-md border px-1.5 py-1 bg-white max-w-[190px] ${f.tipo ? 'border-slate-300' : 'border-[#B6522F]'}`}
+                    title="Tipo de profesional (catálogo)"
+                  >
+                    <option value="">{profesiones.length ? 'Tipo de profesional…' : 'Cargando catálogo…'}</option>
+                    {profesiones.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                  <select
+                    value={f.especialidad}
+                    onChange={(e) => cambiarFila(f.rut, { especialidad: e.target.value })}
+                    className="text-[11px] rounded-md border border-slate-300 px-1.5 py-1 bg-white max-w-[190px]"
+                    title="Especialidad: por defecto la del servicio de la agenda"
+                  >
+                    <option value="">Especialidad del servicio</option>
+                    {(especialidades[f.tipo] || []).map((e) => <option key={e} value={e}>{e}</option>)}
+                  </select>
+                  {filas.length > 1 && (
+                    <button onClick={() => setFilas((prev) => prev.filter((x) => x.rut !== f.rut))} title="Quitar de la lista" className="text-slate-300 hover:text-[#B6522F]"><X size={13} /></button>
+                  )}
+                  {f.contratos?.length > 1 && (
+                    <div className="w-full flex items-center gap-1.5 pl-0.5">
+                      <span className="text-[10px] font-medium text-[#6B5CA5] shrink-0">{f.contratos.length} contratos · horas de esta agenda a:</span>
+                      <SelectorContrato compacto contratos={f.contratos} valor={f.contrato} onCambiar={(v) => cambiarFila(f.rut, { contrato: v })} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div>
+            <div className="flex items-center gap-2 mb-1.5">
+              <span className="text-xs font-medium text-slate-600">Agenda</span>
+              <div className="relative flex-1">
+                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  autoFocus
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                  placeholder="Buscar servicio..."
+                  className="w-full text-xs rounded-lg border border-slate-300 pl-7 pr-2 py-1.5 focus:outline-none focus:border-[#4C7C74]"
+                />
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 max-h-60 overflow-auto divide-y divide-slate-100">
+              {opciones.map((a) => {
+                const est = ESTADOS[a.estado];
+                const n = yaEstan(a).length;
+                const activa = String(a.id) === String(agendaId);
+                return (
+                  <button
+                    key={a.id}
+                    onClick={() => setAgendaId(String(a.id))}
+                    className={`w-full text-left px-2.5 py-1.5 flex items-center gap-2 ${activa ? 'bg-[#EBF5F2]' : 'hover:bg-slate-50'}`}
+                  >
+                    <span className={`w-3 h-3 rounded-full border shrink-0 ${activa ? 'border-[#4C7C74] bg-[#4C7C74]' : 'border-slate-300'}`} />
+                    <span className="text-xs text-slate-700 flex-1 min-w-0 truncate">
+                      {a.servicio}
+                      {a.programa === 'ENFERMERIA' && <span className="ml-1.5 text-[10px] text-[#4A6C8C]">(Enfermería)</span>}
+                    </span>
+                    <span className="text-[10px] text-slate-400 shrink-0">{(a.profesionales || []).length} prof.</span>
+                    {n > 0 && <span className="text-[10px] text-[#B6522F] shrink-0">{filas.length === 1 ? 'ya está' : `${n} ya están`}</span>}
+                    {est && <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0" style={{ color: est.color, background: est.bg }}>{est.label}</span>}
+                  </button>
+                );
+              })}
+              {opciones.length === 0 && <div className="px-3 py-4 text-center text-xs text-slate-400 italic">Ninguna agenda coincide.</div>}
+            </div>
+          </div>
+          {error && <div className="rounded-lg bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-end gap-2">
+          <button onClick={onCerrar} disabled={guardando} className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 text-slate-600">Cancelar</button>
+          <button
+            onClick={confirmar}
+            disabled={!listo || guardando}
+            style={{ background: '#4C7C74' }}
+            className="text-xs px-3 py-1.5 rounded-lg text-white font-medium flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {guardando ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+            {elegida ? `Agregar ${aAgregar.length} a ${elegida.servicio}` : 'Elige una agenda'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar, agendas = [], puedeAgregarAAgenda = false, onAgregarAAgenda }) {
   // Un archivo de Dotación por dispositivo: `subiendo` guarda cuál se está cargando.
   const [subiendo, setSubiendo] = useState('');
   const [subidaError, setSubidaError] = useState('');
@@ -6513,6 +7146,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   const [vista, setVista] = useState('todos');
   const [busqueda, setBusqueda] = useState('');
   const [filtroCargos, setFiltroCargos] = useState([]);
+  const [filtroLeyes, setFiltroLeyes] = useState([]);
   const [filtroUnidades, setFiltroUnidades] = useState([]);
   const [filtroServicios, setFiltroServicios] = useState([]);
   const [filtroTurno, setFiltroTurno] = useState('todos'); // 'todos' | 'con' | 'sin'
@@ -6522,39 +7156,81 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   const cargosDe = (i) => i.cargos || (i.cargo ? i.cargo.split(' / ') : []);
   const unidadesDe = (i) => i.unidades || (i.unidad ? i.unidad.split(' / ') : []);
   const opcionesCargo = useMemo(() => [...new Set(todos.flatMap(cargosDe))].sort(), [todos]);
+  const SIN_LEY = '(Sin ley)';
+  const leyDe = (i) => (i.ley ? i.ley.replace(/^LEY /, 'Ley ') : SIN_LEY);
+  const opcionesLey = useMemo(() => [...new Set(todos.map(leyDe))].sort(), [todos]);
   const opcionesUnidad = useMemo(() => [...new Set(todos.flatMap(unidadesDe))].sort(), [todos]);
   const opcionesServicio = useMemo(() => [...new Set(todos.flatMap((i) => i.servicios || []))].sort(), [todos]);
   const SIN_SERVICIO = '(Sin programar)';
-  const DIRECTIVO_SERVICIO = '(Cargo directivo)';
-  // Un cargo directivo sin agenda cuenta como programado: sus horas son de gestión organizacional.
+  // Un profesional marcado (directivo, área no clínica o de gestión clínica) sin agenda cuenta como
+  // programado: sus horas van a la actividad de su marca.
   const programado = (i) => !i.sinAgendar || !!i.directivo;
+  const tipoMarca = (i) => (i.directivo ? (MARCAS_RRHH[i.directivo.tipo] ? i.directivo.tipo : 'DIRECTIVO') : null);
+  const marca = (i) => (i.directivo ? MARCAS_RRHH[tipoMarca(i)] : null);
+  const esDirectivo = (i) => tipoMarca(i) === 'DIRECTIVO';
+  const esOtraArea = (i) => !!i.directivo && !esDirectivo(i);
+  const servicioMarca = (tipo) => `(${MARCAS_RRHH[tipo].etiqueta})`;
   const cumpleEstado = (i, v) => {
+    if (v.startsWith('marca:')) return tipoMarca(i) === v.slice(6);
+    if (v === 'otras') return esOtraArea(i);
     if (v === 'todos') return true;
     if (v === 'sin') return !programado(i);
     if (v === 'programado') return programado(i);
     if (v === 'pendientes') return programado(i) && i.horasPendientes > 0;
     if (v === 'completo') return programado(i) && i.horasPendientes === 0;
     if (v === 'exceso') return programado(i) && i.horasPendientes < 0;
-    if (v === 'directivo') return !!i.directivo;
+    if (v === 'directivo') return esDirectivo(i);
     if (v === 'sugerido') return !!i.sugerenciaDirectivo;
     return true;
   };
   const [guardandoDirectivo, setGuardandoDirectivo] = useState('');
   const [errorDirectivo, setErrorDirectivo] = useState('');
-  async function cambiarDirectivo(i, marcar) {
+  // Selección por RUT (una persona con dos contratos son dos filas, pero se agrega una vez).
+  const [seleccion, setSeleccion] = useState(() => new Set());
+  const [paraAgregar, setParaAgregar] = useState(null); // personas del diálogo "Agregar a agenda"
+  const [avisoAgregado, setAvisoAgregado] = useState('');
+  const alternarSeleccion = (rut) => setSeleccion((prev) => {
+    const s = new Set(prev);
+    if (s.has(rut)) s.delete(rut); else s.add(rut);
+    return s;
+  });
+  // contratoFila: clave del contrato de la fila desde la que se abrió (queda preseleccionado).
+  function abrirAgregar(ruts, contratoFila = null) {
+    const vistos = new Set();
+    const contratosDe = (rut) => todos.filter((x) => x.rut === rut && x.clave).map((x) => ({
+      clave: x.clave, correlativo: x.correlativo, ley: x.ley, horas: x.horasContratadas, unidad: x.unidad,
+      cargo: x.cargo, dispositivo: (x.dispositivos || ['HOSPITAL'])[0],
+    }));
+    const personasSel = todos
+      .filter((i) => ruts.has(i.rut) && !vistos.has(i.rut) && vistos.add(i.rut))
+      .map((i) => {
+        const contratos = contratosDe(i.rut);
+        return { ...i, contratos, contrato: contratos.length > 1 && contratoFila && contratos.some((c) => c.clave === contratoFila) ? contratoFila : null };
+      });
+    if (personasSel.length) setParaAgregar(personasSel);
+  }
+  async function agregarAAgenda(agendaId, personasSel) {
+    await onAgregarAAgenda(agendaId, personasSel);
+    const nombreAgenda = agendas.find((a) => String(a.id) === String(agendaId))?.servicio || 'la agenda';
+    setAvisoAgregado(`${personasSel.length === 1 ? personasSel[0].nombre : `${personasSel.length} funcionarios`} agregado${personasSel.length === 1 ? '' : 's'} a ${nombreAgenda}. Su programación se arma en el editor de esa agenda.`);
+    setSeleccion(new Set());
+  }
+  // tipo: clave de MARCAS_RRHH (al marcar). Sin tipo, se mantiene el que ya tenía.
+  async function cambiarDirectivo(i, marcar, tipo = tipoMarca(i) || 'DIRECTIVO') {
     setErrorDirectivo('');
+    const m = MARCAS_RRHH[tipo];
     let cargo = null;
     if (marcar) {
       cargo = window.prompt(
-        `Cargo directivo de ${i.nombre}\n(sus horas de contrato que no estén en una agenda se considerarán Gestión Organizacional):`,
-        i.directivo?.cargo || i.sugerenciaDirectivo || '',
+        `${m.pedir} de ${i.nombre}\n(sus horas de contrato que no estén en una agenda se considerarán ${m.actividad}):`,
+        tipoMarca(i) === tipo ? i.directivo.cargo : (tipo === 'DIRECTIVO' ? i.sugerenciaDirectivo || '' : i.unidad || ''),
       );
       if (cargo === null) return;
-      if (!cargo.trim()) { setErrorDirectivo('Escribe el nombre del cargo directivo.'); return; }
-    } else if (!window.confirm(`¿Quitar a ${i.nombre} de los cargos directivos?`)) return;
+      if (!cargo.trim()) { setErrorDirectivo(`Escribe: ${m.pedir.toLowerCase()}.`); return; }
+    } else if (!window.confirm(`¿Quitar la marca "${marca(i)?.etiqueta}" a ${i.nombre}?`)) return;
     setGuardandoDirectivo(i.rut);
     try {
-      if (marcar) await marcarDirectivo(i.rut, cargo.trim());
+      if (marcar) await marcarDirectivo(i.rut, cargo.trim(), tipo);
       else await quitarDirectivo(i.rut);
       await onRecargar?.();
     } catch (err) {
@@ -6569,34 +7245,40 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
     const q = claveActividad(busqueda);
     return todos.filter((i) =>
       (filtroCargos.length === 0 || cargosDe(i).some((c) => filtroCargos.includes(c))) &&
+      (filtroLeyes.length === 0 || filtroLeyes.includes(leyDe(i))) &&
       (filtroUnidades.length === 0 || unidadesDe(i).some((u) => filtroUnidades.includes(u))) &&
-      (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(i.directivo ? DIRECTIVO_SERVICIO : SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
+      (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(i.directivo ? servicioMarca(tipoMarca(i)) : SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
       (filtroTurno === 'todos' || (filtroTurno === 'con' ? i.tieneTurno : !i.tieneTurno)) &&
       (!filtroDispositivo || (i.dispositivos || ['HOSPITAL']).includes(filtroDispositivo)) &&
       (!q || claveActividad(`${i.nombre} ${i.rut} ${i.cargo || ''} ${i.unidad || ''} ${i.directivo?.cargo || ''} ${(i.correlativos || []).join(' ')}`).includes(q))
     );
-  }, [todos, filtroCargos, filtroUnidades, filtroServicios, filtroTurno, filtroDispositivo, busqueda]);
+  }, [todos, filtroCargos, filtroLeyes, filtroUnidades, filtroServicios, filtroTurno, filtroDispositivo, busqueda]);
   const totalPendientes = base.filter((i) => cumpleEstado(i, vista)).reduce((s, i) => s + Math.max(0, i.horasPendientes), 0);
-  const sinAgendar = base.filter((i) => !programado(i)).length;
-  const nDirectivos = base.filter((i) => i.directivo).length;
-  const nSugeridos = base.filter((i) => i.sugerenciaDirectivo).length;
+  // Por persona (RUT): quien tiene dos contratos aparece en dos filas pero se cuenta una vez.
+  const personas = (filtro) => new Set(base.filter(filtro).map((i) => i.rut)).size;
+  const sinAgendar = personas((i) => !programado(i));
+  const nDirectivos = personas(esDirectivo);
+  const nOtrasAreas = personas(esOtraArea);
+  const nSugeridos = personas((i) => i.sugerenciaDirectivo);
   const conPendientes = base.filter((i) => cumpleEstado(i, 'pendientes')).length;
   const items = useMemo(() => base.filter((i) => cumpleEstado(i, vista)), [base, vista]);
-  const hayFiltros = vista !== 'todos' || busqueda.trim() || filtroCargos.length || filtroUnidades.length || filtroServicios.length || filtroTurno !== 'todos' || filtroDispositivo;
+  const hayFiltros = vista !== 'todos' || busqueda.trim() || filtroCargos.length || filtroLeyes.length || filtroUnidades.length || filtroServicios.length || filtroTurno !== 'todos' || filtroDispositivo;
   function limpiarFiltros() {
-    setVista('todos'); setBusqueda(''); setFiltroCargos([]); setFiltroUnidades([]); setFiltroServicios([]); setFiltroTurno('todos'); setFiltroDispositivo('');
+    setVista('todos'); setBusqueda(''); setFiltroCargos([]); setFiltroLeyes([]); setFiltroUnidades([]); setFiltroServicios([]); setFiltroTurno('todos'); setFiltroDispositivo('');
   }
   async function exportarFiltrados() {
     const XLSX = await import('xlsx'); // carga diferida: solo se baja al exportar
     const filas = items.map((i) => ({
-      Nombre: i.nombre, RUT: `${i.rut}-${i.dv}`, Correlativo: (i.correlativos || []).join(' / '),
+      Nombre: i.nombre, RUT: `${i.rut}-${i.dv}`, Correlativo: (i.correlativos || []).join(' / '), Ley: i.ley || '',
+      'Contratos del RUT': i.contratosDelRut || 1,
       Dispositivo: (i.dispositivos || ['HOSPITAL']).map(nombreDispositivo).join(' / '),
       Planta: HR_PLANTA_LABEL[i.planta] || i.planta, Cargo: i.cargo || '', Unidad: i.unidad || '',
-      Turno: i.tieneTurno ? 'Sí' : 'No', Estado: i.directivo ? 'Cargo directivo' : i.sinAgendar ? 'Sin programar' : 'Programado',
-      'Cargo directivo': i.directivo?.cargo || '',
+      Turno: i.tieneTurno ? 'Sí' : 'No', Estado: i.directivo ? marca(i).etiqueta : i.sinAgendar ? 'Sin programar' : 'Programado',
+      'Marca (horas sin agenda)': i.directivo ? marca(i).etiqueta : '',
+      'Cargo / unidad marcado': i.directivo?.cargo || '',
       'Servicio(s) programado(s)': (i.servicios || []).join(', '),
-      'Horas contratadas': i.horasContratadas, 'Horas programadas': i.horasProgramadas,
-      'Horas gestión organizacional (directivo)': i.horasGestion || 0, 'Horas pendientes': i.horasPendientes,
+      'Horas contratadas': i.horasContratadas, 'Horas turno (15.076)': i.horasTurno || 0, 'Horas programadas': i.horasProgramadas,
+      'Horas sin agenda asignadas a la marca': i.horasGestion || 0, 'Horas pendientes': i.horasPendientes,
     }));
     const ws = XLSX.utils.json_to_sheet(filas);
     const wb = XLSX.utils.book_new();
@@ -6691,8 +7373,9 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       {!cargando && resumen && (
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <button onClick={() => setVista('todos')} className={`text-left bg-white rounded-xl border p-3 ${vista === 'todos' ? 'border-[#4C7C74] ring-1 ring-[#4C7C74]' : 'border-slate-200 hover:border-slate-300'}`}>
-            <div className="text-[11px] text-slate-500">Profesionales con contrato vigente</div>
+            <div className="text-[11px] text-slate-500">Contratos vigentes</div>
             <div className="text-xl font-semibold text-slate-800 mt-0.5">{base.length}</div>
+            <div className="text-[10px] text-slate-500 mt-0.5">{new Set(base.map((i) => i.rut)).size} profesionales</div>
           </button>
           <button onClick={() => setVista('sin')} className={`text-left bg-white rounded-xl border p-3 ${vista === 'sin' ? 'border-[#B6522F] ring-1 ring-[#B6522F]' : 'border-slate-200 hover:border-slate-300'}`}>
             <div className="text-[11px] text-slate-500">Sin programar en {resumen.periodo || 'el periodo'}</div>
@@ -6705,6 +7388,11 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
           <button onClick={() => setVista('directivo')} className={`text-left bg-white rounded-xl border p-3 ${vista === 'directivo' ? 'border-[#6B5CA5] ring-1 ring-[#6B5CA5]' : 'border-slate-200 hover:border-slate-300'}`}>
             <div className="text-[11px] text-slate-500">Cargos directivos (gestión)</div>
             <div className="text-xl font-semibold mt-0.5 text-[#6B5CA5]">{nDirectivos}</div>
+            {nOtrasAreas > 0 && (
+              <div onClick={(e) => { e.stopPropagation(); setVista('otras'); }} className={`text-[10px] text-[#4A6C8C] hover:underline mt-0.5 ${vista === 'otras' ? 'font-semibold' : ''}`}>
+                {nOtrasAreas} en áreas no clínicas o de gestión clínica
+              </div>
+            )}
             {nSugeridos > 0 && (
               <div onClick={(e) => { e.stopPropagation(); setVista('sugerido'); }} className="text-[10px] text-slate-500 hover:underline mt-0.5">
                 {nSugeridos} sugerido{nSugeridos === 1 ? '' : 's'} por Dotación
@@ -6738,11 +7426,16 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               <option value="completo">Programados sin horas pendientes</option>
               <option value="exceso">Programados sobre lo contratado</option>
               <option value="directivo">Cargos directivos (gestión organizacional)</option>
+              <option value="otras">Áreas no clínicas y de gestión clínica (todas)</option>
+              {Object.entries(MARCAS_RRHH).filter(([t]) => t !== 'DIRECTIVO').map(([t, m]) => (
+                <option key={t} value={`marca:${t}`}>{m.etiqueta}</option>
+              ))}
               <option value="sugerido">Sugeridos como directivos por Dotación</option>
             </select>
+            <FiltroMultiServicio servicios={opcionesLey} seleccionados={filtroLeyes} onCambiar={setFiltroLeyes} textoTodos="Todas las leyes" plural="leyes" />
             <FiltroMultiServicio servicios={opcionesCargo} seleccionados={filtroCargos} onCambiar={setFiltroCargos} textoTodos="Todos los cargos" plural="cargos" />
             <FiltroMultiServicio servicios={opcionesUnidad} seleccionados={filtroUnidades} onCambiar={setFiltroUnidades} textoTodos="Todas las unidades" plural="unidades" />
-            <FiltroMultiServicio servicios={[SIN_SERVICIO, DIRECTIVO_SERVICIO, ...opcionesServicio]} seleccionados={filtroServicios} onCambiar={setFiltroServicios} textoTodos="Todos los servicios programados" plural="servicios" />
+            <FiltroMultiServicio servicios={[SIN_SERVICIO, ...Object.keys(MARCAS_RRHH).map(servicioMarca), ...opcionesServicio]} seleccionados={filtroServicios} onCambiar={setFiltroServicios} textoTodos="Todos los servicios programados" plural="servicios" />
             <select value={filtroTurno} onChange={(e) => setFiltroTurno(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
               <option value="todos">Con y sin turno</option>
               <option value="con">Con turno (Ley 15.076)</option>
@@ -6756,6 +7449,18 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-[11px] text-slate-500">Mostrando {items.length} de {todos.length}</span>
             {hayFiltros && <button onClick={limpiarFiltros} className="text-[11px] font-medium text-[#4C7C74] hover:underline">Limpiar filtros</button>}
+            {puedeAgregarAAgenda && seleccion.size > 0 && (
+              <span className="flex items-center gap-2">
+                <button
+                  onClick={() => abrirAgregar(seleccion)}
+                  style={{ background: '#4C7C74' }}
+                  className="text-xs text-white rounded-lg px-2.5 py-1 flex items-center gap-1.5 font-medium"
+                >
+                  <Plus size={12} /> Agregar {seleccion.size} seleccionado{seleccion.size === 1 ? '' : 's'} a una agenda
+                </button>
+                <button onClick={() => setSeleccion(new Set())} className="text-[11px] text-slate-500 hover:underline">Quitar selección</button>
+              </span>
+            )}
             <button onClick={exportarFiltrados} disabled={!items.length} className="ml-auto text-xs text-[#2F6C5D] border border-[#4C7C74] rounded-lg px-2.5 py-1 flex items-center gap-1.5 hover:bg-[#EBF5F2] disabled:opacity-50">
               <Download size={12} /> Exportar a Excel ({items.length})
             </button>
@@ -6763,13 +7468,44 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
         </div>
       )}
 
+      {avisoAgregado && (
+        <div className="rounded-xl bg-[#EBF5F2] px-3 py-2 text-xs text-[#2F6C5D] flex items-center gap-2">
+          <CheckCircle2 size={13} /> <span className="flex-1">{avisoAgregado}</span>
+          <button onClick={() => setAvisoAgregado('')} className="text-[#2F6C5D]/60 hover:text-[#2F6C5D]"><X size={12} /></button>
+        </div>
+      )}
+      {paraAgregar && (
+        <AgregarAAgendaDialog
+          personas={paraAgregar}
+          agendas={agendas}
+          periodo={resumen?.periodo}
+          onAgregar={agregarAAgenda}
+          onCerrar={() => setParaAgregar(null)}
+        />
+      )}
+
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-slate-50 text-slate-500">
             <tr>
+              {puedeAgregarAAgenda && (
+                <th className="pl-3 py-2 w-6">
+                  <input
+                    type="checkbox"
+                    title="Seleccionar todos los que se muestran"
+                    checked={items.length > 0 && items.every((i) => seleccion.has(i.rut))}
+                    onChange={(e) => setSeleccion((prev) => {
+                      const s = new Set(prev);
+                      items.forEach((i) => (e.target.checked ? s.add(i.rut) : s.delete(i.rut)));
+                      return s;
+                    })}
+                  />
+                </th>
+              )}
               <th className="text-left px-3 py-2 font-medium">Nombre</th>
               <th className="text-left px-3 py-2 font-medium">RUT</th>
               <th className="text-left px-3 py-2 font-medium" title="Correlativo de contrato en Dotación">Correl.</th>
+              <th className="text-left px-3 py-2 font-medium">Ley</th>
               {verPlanta && <th className="text-left px-3 py-2 font-medium">Planta</th>}
               <th className="text-left px-3 py-2 font-medium">Cargo</th>
               <th className="text-left px-3 py-2 font-medium">Unidad</th>
@@ -6781,38 +7517,59 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
           </thead>
           <tbody>
             {items.map((i) => (
-              <tr key={i.rut} className="border-t border-slate-100">
+              <tr key={i.id || i.rut} className={`border-t border-slate-100 ${seleccion.has(i.rut) ? 'bg-[#F4FAF8]' : ''}`}>
+                {puedeAgregarAAgenda && (
+                  <td className="pl-3 py-1.5 align-top">
+                    <input type="checkbox" checked={seleccion.has(i.rut)} onChange={() => alternarSeleccion(i.rut)} />
+                  </td>
+                )}
                 <td className="px-3 py-1.5 text-slate-700">
                   {i.nombre}
                   {i.tieneTurno && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Turno</span>}
+                  {i.contratosDelRut > 1 && (
+                    <span className="ml-1.5 inline-block text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-full" title="Esta persona tiene más de un contrato vigente: cada uno es una fila y lo programado se reparte por correlativo.">
+                      {i.contratosDelRut} contratos
+                    </span>
+                  )}
                   <div className="mt-0.5">
                     {guardandoDirectivo === i.rut ? (
                       <Loader2 size={11} className="animate-spin text-slate-400" />
                     ) : i.directivo ? (
                       <span
-                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#6B5CA5] bg-[#EFEBF8] px-1.5 py-0.5 rounded-full"
-                        title={`Cargo directivo: sus horas sin agenda se cuentan como Gestión Organizacional.${i.directivo.marcadoPor ? ` Marcado por ${i.directivo.marcadoPor}.` : ''}`}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
+                        style={{ color: marca(i).color, background: marca(i).fondo }}
+                        title={`${marca(i).etiqueta}: sus horas sin agenda se cuentan como ${marca(i).actividad}.${i.directivo.marcadoPor ? ` Marcado por ${i.directivo.marcadoPor}.` : ''}`}
                       >
-                        <button onClick={() => cambiarDirectivo(i, true)} className="hover:underline">Directivo: {i.directivo.cargo}</button>
-                        <button onClick={() => cambiarDirectivo(i, false)} title="Quitar cargo directivo" className="hover:text-[#B6522F]"><X size={10} /></button>
+                        <button onClick={() => cambiarDirectivo(i, true)} className="hover:underline">{marca(i).corto}: {i.directivo.cargo}</button>
+                        <button onClick={() => cambiarDirectivo(i, false)} title={`Quitar marca "${marca(i).etiqueta}"`} className="hover:text-[#B6522F]"><X size={10} /></button>
                       </span>
-                    ) : i.sugerenciaDirectivo ? (
-                      <button
-                        onClick={() => cambiarDirectivo(i, true)}
-                        title="Dotación indica una función directiva. Clic para marcarlo como cargo directivo."
-                        className="text-[10px] text-[#6B5CA5] border border-dashed border-[#6B5CA5] px-1.5 py-0.5 rounded-full hover:bg-[#EFEBF8]"
-                      >
-                        ¿Directivo? {i.sugerenciaDirectivo}
-                      </button>
                     ) : (
-                      <button onClick={() => cambiarDirectivo(i, true)} className="text-[10px] text-slate-400 hover:text-[#6B5CA5] hover:underline">
-                        + cargo directivo
-                      </button>
+                      <span className="inline-flex items-center gap-2">
+                        {i.sugerenciaDirectivo && (
+                          <button
+                            onClick={() => cambiarDirectivo(i, true, 'DIRECTIVO')}
+                            title="Dotación indica una función directiva. Clic para marcarlo como cargo directivo."
+                            className="text-[10px] text-[#6B5CA5] border border-dashed border-[#6B5CA5] px-1.5 py-0.5 rounded-full hover:bg-[#EFEBF8]"
+                          >
+                            ¿Directivo? {i.sugerenciaDirectivo}
+                          </button>
+                        )}
+                        <select
+                          value=""
+                          onChange={(e) => e.target.value && cambiarDirectivo(i, true, e.target.value)}
+                          title="Marcar cargo o área: sus horas de contrato sin agenda se asignan a la actividad correspondiente"
+                          className="text-[10px] text-slate-400 hover:text-slate-600 bg-transparent border-0 p-0 cursor-pointer focus:outline-none"
+                        >
+                          <option value="">+ cargo / área sin agenda…</option>
+                          {Object.entries(MARCAS_RRHH).map(([t, m]) => <option key={t} value={t}>{m.etiqueta}</option>)}
+                        </select>
+                      </span>
                     )}
                   </div>
                 </td>
                 <td className="px-3 py-1.5 text-slate-500 whitespace-nowrap">{i.rut}-{i.dv}</td>
                 <td className="px-3 py-1.5 text-slate-500">{(i.correlativos || []).join(' / ') || '—'}</td>
+                <td className="px-3 py-1.5 text-slate-500 whitespace-nowrap">{i.ley ? leyDe(i) : '—'}</td>
                 {verPlanta && <td className="px-3 py-1.5 text-slate-500">{HR_PLANTA_LABEL[i.planta] || i.planta}</td>}
                 <td className="px-3 py-1.5 text-slate-500">
                   {i.cargo || '—'}
@@ -6823,22 +7580,51 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                 <td className="px-3 py-1.5 text-slate-500">{i.unidad || '—'}</td>
                 <td className="px-3 py-1.5 text-slate-500">
                   {i.sinAgendar && i.directivo ? (
-                    <span className="text-[10px] font-semibold text-[#6B5CA5] bg-[#EFEBF8] px-1.5 py-0.5 rounded-full">Gestión organizacional</span>
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={{ color: marca(i).color, background: marca(i).fondo }}>{marca(i).estado}</span>
                   ) : i.sinAgendar ? (
                     <span className="text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Sin agendar</span>
                   ) : (
                     <>
-                      {i.servicios.join(', ')}
+                      {i.contratosDelRut > 1 ? (
+                        i.servicios.length === 0 ? (
+                          <span className="text-[10px] italic text-slate-400" title="Sus agendas están vinculadas a otro de sus contratos">Sin agenda en este contrato</span>
+                        ) : i.servicios.map((s, n) => (
+                          <span key={s}>
+                            {n > 0 && ', '}
+                            {(i.serviciosVinculados || []).includes(s)
+                              ? <span className="font-medium text-[#6B5CA5]" title="Agenda vinculada a este contrato">{s} ●</span>
+                              : <span title="Sin contrato fijo: sus horas se reparten entre los contratos por correlativo">{s}</span>}
+                          </span>
+                        ))
+                      ) : i.servicios.join(', ')}
                       {i.coincidenciaPorNombre && <span className="ml-1.5 text-[10px] text-slate-400 italic">(por nombre)</span>}
                     </>
                   )}
+                  {puedeAgregarAAgenda && (
+                    <button
+                      onClick={() => abrirAgregar(new Set([i.rut]), i.clave)}
+                      title="Agregar a una agenda del periodo"
+                      className="block mt-0.5 text-[10px] text-[#4C7C74] hover:underline"
+                    >
+                      + agregar a agenda
+                    </button>
+                  )}
                 </td>
-                <td className="px-3 py-1.5 text-right text-slate-600">{i.horasContratadas.toFixed(1)}</td>
+                <td className="px-3 py-1.5 text-right text-slate-600">
+                  {i.horasContratadas.toFixed(1)}
+                  {i.contratoTurno && (
+                    <div className="text-[10px] text-[#B6522F]" title="Contrato Ley 15.076 (turno): se programa con actividades marcadas «Ley 15.076» en la agenda">turno 15.076</div>
+                  )}
+                </td>
                 <td className="px-3 py-1.5 text-right text-slate-600">
                   {i.horasProgramadas.toFixed(1)}
                   {i.horasGestion > 0 && (
-                    <div className="text-[10px] text-[#6B5CA5]" title="Horas de contrato consideradas Gestión Organizacional por cargo directivo">
-                      +{i.horasGestion.toFixed(1)} gestión
+                    <div
+                      className="text-[10px]"
+                      style={{ color: marca(i)?.color }}
+                      title={`Horas de contrato sin agenda consideradas ${marca(i)?.actividad}`}
+                    >
+                      +{i.horasGestion.toFixed(1)} {marca(i)?.horas}
                     </div>
                   )}
                 </td>
@@ -6846,10 +7632,10 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               </tr>
             ))}
             {cargando && (
-              <tr><td colSpan={verPlanta ? 10 : 9} className="px-3 py-6 text-center text-slate-400 italic">Cargando...</td></tr>
+              <tr><td colSpan={(verPlanta ? 11 : 10) + (puedeAgregarAAgenda ? 1 : 0)} className="px-3 py-6 text-center text-slate-400 italic">Cargando...</td></tr>
             )}
             {!cargando && items.length === 0 && (
-              <tr><td colSpan={verPlanta ? 10 : 9} className="px-3 py-6 text-center text-slate-400 italic">{todos.length ? 'Nadie coincide con el filtro.' : 'Sin datos — carga una planilla RRHH para empezar.'}</td></tr>
+              <tr><td colSpan={(verPlanta ? 11 : 10) + (puedeAgregarAAgenda ? 1 : 0)} className="px-3 py-6 text-center text-slate-400 italic">{todos.length ? 'Nadie coincide con el filtro.' : 'Sin datos — carga una planilla RRHH para empezar.'}</td></tr>
             )}
           </tbody>
         </table>
@@ -7558,30 +8344,66 @@ export default function App() {
     setIsHydrated(true);
   }
 
+  // Estado de la carga inicial: mensaje de avance, segundos esperando y error de conexión (para no
+  // dejar la pantalla de espera pegada ni mandar al login cuando lo que falla es la red/base).
+  const [cargaInicial, setCargaInicial] = useState({ intento: 1, segundos: 0, error: '' });
+  const [reintentoCarga, setReintentoCarga] = useState(0);
+
   useEffect(() => {
     let cancelled = false;
+    const inicio = Date.now();
+    const reloj = setInterval(() => {
+      if (!cancelled) setCargaInicial((c) => ({ ...c, segundos: Math.round((Date.now() - inicio) / 1000) }));
+    }, 1000);
 
     async function hydrate() {
-      try {
-        if (cancelled) return;
-        await hydrateAuthenticatedApp();
-      } catch (_error) {
-        if (cancelled) return;
+      setCargaInicial({ intento: 1, segundos: 0, error: '' });
+      // Sin token no hay nada que cargar: directo al login.
+      if (!getAuthToken()) {
         setBackendStatus('offline');
         setSyncLabel('Inicia sesión para usar la API');
-      } finally {
-        if (!cancelled) {
-          setAuthReady(true);
-          setIsHydrated(true);
+        setAuthReady(true);
+        setIsHydrated(true);
+        return;
+      }
+      const MAX_INTENTOS = 3;
+      for (let intento = 1; intento <= MAX_INTENTOS; intento += 1) {
+        if (cancelled) return;
+        setCargaInicial((c) => ({ ...c, intento }));
+        try {
+          await hydrateAuthenticatedApp();
+          if (!cancelled) { setAuthReady(true); setIsHydrated(true); }
+          return;
+        } catch (error) {
+          if (cancelled) return;
+          // Sesión vencida o inválida: al login.
+          if (error.status === 401 || error.status === 403) {
+            setBackendStatus('offline');
+            setSyncLabel('Inicia sesión para usar la API');
+            setAuthReady(true);
+            setIsHydrated(true);
+            return;
+          }
+          if (intento < MAX_INTENTOS) await new Promise((r) => setTimeout(r, 3000 * intento));
+          else {
+            setBackendStatus('offline');
+            setCargaInicial((c) => ({
+              ...c,
+              error: error.status === 503 || error instanceof TypeError
+                ? 'No hay conexión con la base de datos (puede ser la red del hospital). Tus datos no se perdieron.'
+                : `No se pudo cargar la información (${error.status || 'sin respuesta'}).`,
+            }));
+          }
         }
       }
     }
 
-    hydrate();
+    hydrate().finally(() => clearInterval(reloj));
     return () => {
       cancelled = true;
+      clearInterval(reloj);
     };
-  }, []);
+  }, [reintentoCarga]);
 
   // Cada acción (crear/editar bloque, profesional, etc.) ya se guarda individualmente contra su
   // propio endpoint en el momento en que ocurre — no existe un reenvío periódico del estado completo.
@@ -7624,18 +8446,29 @@ export default function App() {
       // Un jefe puede tener más de un servicio a cargo (ej. Pediatría y sus subespecialidades
       // comparten un mismo jefe) — el backend ya manda su lista completa en serviceNames.
       const misServicios = authUser?.serviceNames?.length ? authUser.serviceNames : [miServicio];
-      return confirmadas.filter((a) => misServicios.includes(a.servicio));
+      // Jefatura de una sola programación (ej. enfermería): no ve la otra agenda de su unidad.
+      return confirmadas.filter((a) => misServicios.includes(a.servicio) && (!authUser?.programa || programaDe(a) === authUser.programa));
     }
     return confirmadas; // referente, admisión y subdirección ven todas las agendas confirmadas
   }, [agendasDelPeriodo, role, miServicio, authUser]);
 
+  // Buscador del tablero: por servicio, jefe, profesional o RUT (sin tildes ni mayúsculas).
+  const [busquedaTablero, setBusquedaTablero] = useState('');
+  const agendasTablero = useMemo(() => {
+    const q = claveActividad(busquedaTablero.trim());
+    if (!q) return agendasVisibles;
+    const qRut = busquedaTablero.replace(/[^0-9kK]/g, '');
+    return agendasVisibles.filter((a) => claveActividad(`${a.servicio} ${a.jefe || ''} ${a.mes || ''} ${PROGRAMAS_AGENDA[programaDe(a)].corto}`).includes(q)
+      || (a.profesionales || []).some((p) => claveActividad(p.nombre).includes(q) || (qRut.length >= 4 && String(p.rut || '').includes(qRut))));
+  }, [agendasVisibles, busquedaTablero]);
+
   const columnas = useMemo(() => {
     const map = {};
     COLUMN_ORDER.forEach((e) => (map[e] = []));
-    agendasVisibles.forEach((a) => map[a.estado].push(a));
+    agendasTablero.forEach((a) => map[a.estado].push(a));
     COLUMN_ORDER.forEach((e) => map[e].sort((a, b) => b.lastUpdated - a.lastUpdated));
     return map;
-  }, [agendasVisibles]);
+  }, [agendasTablero]);
 
   function notify(text, targetRole) {
     setNotifs((n) => [{ text, role: targetRole, fecha: nowStr() }, ...n]);
@@ -7723,6 +8556,35 @@ export default function App() {
     const result = await uploadHrDotacion(file, dispositivo);
     await refreshHrSummary();
     return result;
+  }
+
+  // Desde la nómina de RRHH: agrega funcionarios de Dotación a una agenda, sin bloques.
+  async function handleAgregarDesdeRrhh(agendaExternalId, personas) {
+    const agregados = [];
+    try {
+      for (const p of personas) {
+        await createProfessional(agendaExternalId, {
+          id: nuevoProfesionalId(),
+          nombre: p.nombre,
+          tipo: p.tipo,
+          tieneTurno: !!p.tieneTurno,
+          rut: p.rut,
+          especialidad: p.especialidad || null,
+          contrato: p.contrato || null,
+        });
+        agregados.push(p.nombre);
+      }
+    } catch (err) {
+      if (agregados.length) {
+        err.message = `Se agregaron ${agregados.length} (${agregados.join(', ')}), pero falló el siguiente: ${err.message}`;
+      }
+      throw err;
+    } finally {
+      if (agregados.length) {
+        await refreshAgendaState(agendaExternalId).catch(() => {});
+        refreshHrSummary(plantaRrhh);
+      }
+    }
   }
 
   useEffect(() => {
@@ -7821,6 +8683,7 @@ export default function App() {
         tieneTurno: payload.tieneTurno || false,
         rut: payload.rut || null,
         especialidad: payload.especialidad || null,
+        contrato: payload.contrato || null,
       });
       await refreshAgendaState(agenda.id);
       return newId;
@@ -7845,6 +8708,7 @@ export default function App() {
         tieneTurno: payload.tieneTurno,
         rut: payload.rut ?? null,
         especialidad: payload.especialidad ?? null,
+        contrato: payload.contrato ?? null,
       });
       await refreshAgendaState(agenda.id);
       return;
@@ -7863,7 +8727,7 @@ export default function App() {
           id: idNuevo, profesionalId: payload.profesionalId, dia: payload.dia, inicioMin: payload.inicioMin, duracionMin: payload.duracionMin,
           proceso: payload.proceso ?? null, actividad: payload.actividad ?? null, clinica: payload.clinica ?? true,
           tieneRendimiento: payload.tieneRendimiento ?? true, rendimiento: payload.rendimiento ?? 0, box: payload.box ?? null,
-          observaciones: payload.observaciones ?? '', esTurno: payload.esTurno ?? false,
+          observaciones: payload.observaciones ?? '', esTurno: payload.esTurno ?? false, ley: payload.ley ?? null,
         }];
         return a;
       });
@@ -7881,6 +8745,7 @@ export default function App() {
         box: payload.box ?? null,
         observaciones: payload.observaciones ?? '',
         esTurno: payload.esTurno ?? false,
+        ley: payload.ley ?? null,
       }));
       return;
     }
@@ -7987,17 +8852,40 @@ export default function App() {
 
   const selectedFresh = selected ? agendas.find((a) => a.id === selected.id) : null;
   const notifsForRole = notifs.filter((n) => n.role === role);
-  const agendaBaseParaNuevo = agendas.filter((a) => a.servicio === miServicio && !a.pendienteConfirmar).sort((a, b) => b.lastUpdated - a.lastUpdated)[0] || null;
+  const agendaBaseParaNuevo = agendas.filter((a) => a.servicio === miServicio && !a.pendienteConfirmar
+    && (role !== 'jefe_servicio' || !authUser?.programa || programaDe(a) === authUser.programa)).sort((a, b) => b.lastUpdated - a.lastUpdated)[0] || null;
   const agendaEnEditor = showEditorFor ? agendas.find((a) => a.id === showEditorFor) : null;
 
   // Mientras se verifica la sesión y se descargan las agendas no hay nada real que mostrar: antes
   // se veía el tablero con los datos de demostración del prototipo (Cardiología / Dr. Rojas).
   if (!authReady) {
+    const { intento, segundos, error: errorCarga } = cargaInicial;
     return (
-      <div className="w-full h-screen bg-[#F4F2ED] flex flex-col items-center justify-center gap-3 font-sans">
-        <Loader2 size={28} className="animate-spin text-[#4C7C74]" />
+      <div className="w-full h-screen bg-[#F4F2ED] flex flex-col items-center justify-center gap-3 font-sans px-4 text-center">
+        {errorCarga ? <AlertTriangle size={28} className="text-[#B6522F]" /> : <Loader2 size={28} className="animate-spin text-[#4C7C74]" />}
         <div className="text-sm font-medium text-slate-700">Seguimiento de Agendas Institucionales</div>
-        <div className="text-xs text-slate-500">Cargando agendas…</div>
+        {errorCarga ? (
+          <>
+            <div className="text-xs text-[#B6522F] max-w-sm">{errorCarga}</div>
+            <button
+              onClick={() => setReintentoCarga((n) => n + 1)}
+              className="text-xs font-medium text-white bg-[#4C7C74] hover:bg-[#3E6A63] rounded-lg px-3 py-1.5"
+            >
+              Reintentar
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="text-xs text-slate-500">
+              {intento > 1 ? `Reintentando la conexión (intento ${intento} de 3)…` : 'Cargando agendas…'}
+            </div>
+            {segundos >= 10 && (
+              <div className="text-[11px] text-slate-400 max-w-sm">
+                {segundos} s — la conexión está lenta. La base de datos puede estar despertando o la red del hospital estar congestionada.
+              </div>
+            )}
+          </>
+        )}
       </div>
     );
   }
@@ -8139,7 +9027,28 @@ export default function App() {
         )}
         {tab === 'tablero' && (
           <div className="h-full overflow-x-auto p-4">
-            <div className="flex gap-3 h-full min-w-max">
+            <div className="flex items-center gap-2 mb-3 sticky left-0">
+              <div className="relative w-full sm:w-80">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={busquedaTablero}
+                  onChange={(e) => setBusquedaTablero(e.target.value)}
+                  placeholder="Buscar agenda por servicio, jefe, profesional o RUT…"
+                  className="w-full text-xs rounded-lg border border-slate-300 pl-8 pr-7 py-1.5 bg-white focus:outline-none focus:border-[#4C7C74]"
+                />
+                {busquedaTablero && (
+                  <button onClick={() => setBusquedaTablero('')} title="Limpiar búsqueda" className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+              {busquedaTablero.trim() && (
+                <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                  {agendasTablero.length} de {agendasVisibles.length} agenda{agendasVisibles.length === 1 ? '' : 's'}
+                </span>
+              )}
+            </div>
+            <div className="flex gap-3 h-[calc(100%-44px)] min-w-max">
               {COLUMN_ORDER.map((estado) => (
                 <div key={estado} className="w-60 flex flex-col shrink-0">
                   <div className="flex items-center justify-between mb-2 px-0.5">
@@ -8150,7 +9059,7 @@ export default function App() {
                     {columnas[estado].map((a) => (
                       <AgendaCard key={a.id} agenda={a} onOpen={setSelected} />
                     ))}
-                    {estado === 'borrador' && role === 'jefe_servicio' && (
+                    {estado === 'borrador' && ['jefe_servicio', 'referente_programacion', 'admin'].includes(role) && (
                       <button
                         onClick={() => setShowNuevo(true)}
                         className="w-full flex items-center justify-center gap-1.5 text-xs text-slate-400 border border-dashed border-slate-300 rounded-xl py-2.5 hover:border-slate-400 hover:text-slate-600"
@@ -8171,6 +9080,7 @@ export default function App() {
             users={usersCatalog}
             services={services}
             onCreateUser={handleCreateUser}
+            onUpdateUser={async (id, payload) => { await updateUser(id, payload); await refreshUsersCatalog(); }}
           />
         )}
         {tab === 'rrhh' && HR_ROLES.includes(role) && (
@@ -8182,6 +9092,9 @@ export default function App() {
             onCambiarPlanta={setPlantaRrhh}
             onSubirPlanilla={handleUploadHrDotacion}
             onRecargar={() => refreshHrSummary(plantaRrhh)}
+            agendas={agendasDelPeriodo.filter((a) => !a.pendienteConfirmar)}
+            puedeAgregarAAgenda={IMPORT_AGENDA_ROLES.includes(role)}
+            onAgregarAAgenda={handleAgregarDesdeRrhh}
           />
         )}
         {tab === 'infraestructura' && HR_ROLES.includes(role) && (
@@ -8208,6 +9121,7 @@ export default function App() {
           onGenerarResumen={generarResumen}
           resumenLoading={resumenLoading}
           onAbrirEditor={() => { setShowEditorFor(selectedFresh.id); setSelected(null); }}
+          onAgendaActualizada={(nueva) => setAgendas((prev) => prev.map((a) => (a.id === nueva.id ? nueva : a)))}
         />
       )}
       {showNuevo && (
@@ -8215,9 +9129,38 @@ export default function App() {
           servicio={miServicio}
           jefeNombre={JEFES_POR_SERVICIO[miServicio] || 'Jefe de Servicio'}
           agendaBase={agendaBaseParaNuevo}
+          programaFijo={role === 'jefe_servicio' ? (authUser?.programa || null) : null}
+          role={role}
+          servicios={services}
+          agendas={agendas}
+          periodo={periodo}
+          onRefrescarServicios={async () => {
+            const b = await fetchBootstrap();
+            setServices(b.services);
+            return b.services;
+          }}
           onClose={() => setShowNuevo(false)}
-          onCreate={async (servicio, jefe, horas, mes, cnePct, atenciones, distribucion, profesionales, bloquesProf, vigenciaDesde, vigenciaHasta) => {
-            const nueva = { ...makeAgenda(servicio, jefe, horas, mes, cnePct, atenciones, distribucion, profesionales, bloquesProf, true, vigenciaDesde, vigenciaHasta), periodo };
+          onCreate={async (servicio, jefe, horas, mes, cnePct, atenciones, distribucion, profesionales, bloquesProf, vigenciaDesde, vigenciaHasta, servicioNuevo = null, programa = 'MEDICA') => {
+            const nueva = { ...makeAgenda(servicio, jefe, horas, mes, cnePct, atenciones, distribucion, profesionales, bloquesProf, true, vigenciaDesde, vigenciaHasta), periodo, programa, ...(servicioNuevo ? { servicioNuevo } : {}) };
+            // Referente/admin: si falla se muestra el error en el formulario (no hay agenda local de respaldo).
+            if (role !== 'jefe_servicio') {
+              let creada;
+              try {
+                creada = await createAgenda(nueva);
+              } catch (error) {
+                let mensaje = error.message;
+                try { mensaje = JSON.parse(error.message).error || mensaje; } catch { /* texto plano */ }
+                throw new Error(mensaje);
+              }
+              if (servicioNuevo) {
+                setServices((s) => [...s, { id: creada.servicioId, name: creada.servicio, chiefName: jefe, specialtyCatalog: servicioNuevo.especialidad }]
+                  .sort((x, y) => x.name.localeCompare(y.name, 'es')));
+              }
+              setAgendas((a) => [...a.filter((item) => item.id !== creada.id), creada]);
+              setShowNuevo(false);
+              setShowEditorFor(creada.id);
+              return;
+            }
             try {
               const creada = await createAgenda(nueva);
               setAgendas((a) => [...a.filter((item) => item.id !== creada.id), creada]);
@@ -8238,6 +9181,7 @@ export default function App() {
           subtitulo={`${agendaEnEditor.mes} · v${agendaEnEditor.version}`}
           estado={agendaEnEditor.estado}
           role={role}
+          gestionaReferente={agendaDelReferente(agendaEnEditor, role)}
           esNueva={agendaEnEditor.pendienteConfirmar}
           especialidad={services.find((s) => s.name === agendaEnEditor.servicio)?.specialtyCatalog || 'No Aplica'}
           servicioId={agendaEnEditor.servicioId}
@@ -8268,16 +9212,17 @@ export default function App() {
             await handleAction('enviar', agendaEnEditor);
             setShowEditorFor(null);
           }}
-          onAgregarProfesional={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf) => {
+          onAgregarProfesional={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => {
             const nuevoId = nuevoProfesionalId();
-            return handleAction('agregar_profesional', agendaEnEditor, { nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, idPrefijado: nuevoId });
+            return handleAction('agregar_profesional', agendaEnEditor, { nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, contrato, idPrefijado: nuevoId });
           }}
           onEliminarProfesional={async (profesionalId) => handleAction('quitar_profesional', agendaEnEditor, { profesionalId })}
-          onRenombrarProfesional={async (profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf) => handleAction('renombrar_profesional', agendaEnEditor, { profesionalId, nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf })}
+          onRenombrarProfesional={async (profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => handleAction('renombrar_profesional', agendaEnEditor, { profesionalId, nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, contrato })}
           onLimpiarProfesional={async (profesionalId) => handleAction('limpiar_bloques_profesional', agendaEnEditor, { profesionalId })}
           onAgregarBloque={(profesionalId, anterior, siguiente) => {
             const valores = calcularInsercion(anterior, siguiente);
-            return handleAction('agregar_bloque_prof', agendaEnEditor, { profesionalId, ...valores });
+            // La fila nueva hereda la ley de la anterior (ej. se está cargando el turno 15.076).
+            return handleAction('agregar_bloque_prof', agendaEnEditor, { profesionalId, ...valores, ley: anterior?.ley ?? null });
           }}
           onEditarBloque={(bloqueId, cambios) => handleAction('editar_bloque_prof', agendaEnEditor, { bloqueId, cambios })}
           onEliminarBloque={(bloqueId) => handleAction('eliminar_bloque_prof', agendaEnEditor, { bloqueId })}

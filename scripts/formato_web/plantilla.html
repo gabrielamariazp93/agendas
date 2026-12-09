@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Formato de agenda __PERIODO__</title>
+<style>
+  :root {
+    --bg: #F4F2ED; --card: #FFFFFF; --ink: #1F2D33; --muted: #64748B; --line: #E2E8F0;
+    --brand: #4C7C74; --brand-soft: #EBF5F2; --brand-ink: #2F6C5D;
+    --warn: #B45309; --warn-soft: #FEF3C7; --err: #B6522F; --err-soft: #FBEEE8;
+    --amb: #4C7C74; --hosp: #3B6FA8; --quir: #8A5CC7; --urg: #C2553A; --otro: #8A8F6A;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; }
+  header.top { position: sticky; top: 0; z-index: 20; background: var(--ink); color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+  header.top h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header.top .sub { font-size: 12px; color: #B8C4C8; }
+  .acciones { display: flex; flex-wrap: wrap; gap: 6px; }
+  button, .btn { font: inherit; font-size: 13px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 6px 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  button:hover { background: #F8FAFC; }
+  button.primario { background: var(--brand); border-color: var(--brand); color: #fff; }
+  button.primario:hover { background: #3F6A63; }
+  button.oscuro { background: transparent; color: #fff; border-color: #4B5D63; }
+  button.oscuro:hover { background: #2B3D44; }
+  button.peligro { color: var(--err); }
+  button.chico { padding: 3px 8px; font-size: 12px; }
+  button:disabled { opacity: .5; cursor: default; }
+  main { max-width: 1400px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 2px; }
+  .card .ayuda { font-size: 12px; color: var(--muted); margin: 0 0 12px; }
+  .grid-campos { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 14px; }
+  label.campo { display: block; font-size: 12px; font-weight: 600; color: #475569; }
+  label.campo .opc { font-weight: 400; color: #94A3B8; }
+  input, select, textarea { font: inherit; font-size: 13px; width: 100%; margin-top: 3px; padding: 6px 8px; border: 1px solid #CBD5E1; border-radius: 8px; background: #fff; color: var(--ink); }
+  input:focus, select:focus { outline: 2px solid rgba(76,124,116,.35); border-color: var(--brand); }
+  input.invalido, select.invalido { border-color: var(--err); background: var(--err-soft); }
+  .aviso { border-radius: 10px; padding: 8px 12px; font-size: 12.5px; }
+  .aviso.info { background: var(--brand-soft); color: var(--brand-ink); }
+  .aviso.warn { background: var(--warn-soft); color: var(--warn); }
+  .aviso.err { background: var(--err-soft); color: var(--err); }
+  .layout { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .lista-prof { display: grid; gap: 6px; }
+  .item-prof { text-align: left; width: 100%; display: block; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
+  .item-prof.activo { border-color: var(--brand); background: var(--brand-soft); }
+  .item-prof .n { font-weight: 600; font-size: 13px; }
+  .item-prof .m { font-size: 11.5px; color: var(--muted); }
+  .chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; margin-top: 3px; }
+  .chip.ok { background: var(--brand-soft); color: var(--brand-ink); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.err { background: var(--err-soft); color: var(--err); }
+  .resumen-horas { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .kpi { border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; min-width: 120px; }
+  .kpi .v { font-size: 18px; font-weight: 700; }
+  .kpi .l { font-size: 11px; color: var(--muted); }
+  .tabla-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table.bloques { border-collapse: collapse; width: 100%; min-width: 1120px; }
+  table.bloques select[data-campo="dia"] { min-width: 112px; }
+  table.bloques select[data-campo="proceso"] { min-width: 132px; }
+  table.bloques input[type="time"] { min-width: 92px; }
+  table.bloques th { background: #F8FAFC; font-size: 11.5px; text-transform: uppercase; letter-spacing: .02em; color: #475569; text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); position: sticky; top: 0; }
+  table.bloques td { padding: 4px 6px; border-bottom: 1px solid #F1F5F9; vertical-align: middle; }
+  table.bloques td input, table.bloques td select { margin-top: 0; padding: 5px 6px; }
+  tr.dia-sep td { background: #F8FAFC; font-weight: 600; font-size: 12px; color: #334155; padding: 6px 8px; }
+  tr.con-error td { background: #FFF7F5; }
+  td.horas { font-variant-numeric: tabular-nums; white-space: nowrap; color: #334155; }
+  .fila-acciones { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .semana { display: grid; gap: 4px; margin-top: 14px; }
+  .semana .cab { font-size: 11.5px; font-weight: 600; text-align: center; color: #475569; }
+  .semana .col { position: relative; background: #F8FAFC; border: 1px solid var(--line); border-radius: 8px; }
+  .semana .hora { font-size: 10.5px; color: #94A3B8; position: relative; }
+  .semana .hora span { position: absolute; right: 4px; transform: translateY(-50%); }
+  .semana .linea { position: absolute; left: 0; right: 0; border-top: 1px dashed #E2E8F0; }
+  .bloque-v { position: absolute; left: 3px; right: 3px; border-radius: 6px; padding: 2px 5px; font-size: 10.5px; line-height: 1.2; color: #fff; overflow: hidden; border: 1px solid rgba(255,255,255,.6); cursor: pointer; }
+  .bloque-v.choque { outline: 2px solid var(--err); }
+  .leyenda { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+  .leyenda i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  .vacio { text-align: center; color: var(--muted); padding: 30px 10px; }
+  dialog { border: none; border-radius: 14px; padding: 0; width: min(560px, calc(100vw - 32px)); box-shadow: 0 20px 50px rgba(15,23,42,.3); }
+  dialog::backdrop { background: rgba(30,46,51,.45); }
+  dialog .contenido { padding: 18px; }
+  dialog h3 { margin: 0 0 6px; font-size: 16px; }
+  .lista-archivos { display: grid; gap: 8px; margin: 12px 0; }
+  .archivo { display: flex; justify-content: space-between; gap: 10px; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .archivo .t { font-size: 13px; font-weight: 600; }
+  .archivo .d { font-size: 11.5px; color: var(--muted); }
+  .pie { font-size: 11.5px; color: var(--muted); text-align: center; padding: 8px 0 20px; }
+  ul.alertas { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; }
+  ul.alertas li { margin: 2px 0; }
+  .dias-copia { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .dias-copia label { font-size: 12px; display: inline-flex; align-items: center; gap: 3px; }
+  .dias-copia input { width: auto; margin: 0; }
+  .solo-print { display: none; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  @media print {
+    header.top, .no-print, .layout > aside, .fila-acciones, button { display: none !important; }
+    body { background: #fff; }
+    main { padding: 0; }
+    .card { border: none; padding: 0; }
+    .solo-print { display: block; }
+    #editor { display: none; }
+    .hoja-print { page-break-after: always; }
+    .hoja-print table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .hoja-print th, .hoja-print td { border: 1px solid #CBD5E1; padding: 3px 5px; text-align: left; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Formato de agenda __PERIODO__</h1>
+    <div class="sub">Programación semanal por profesional · funciona sin conexión · catálogo ministerial al __FECHA_CATALOGO__</div>
+  </div>
+  <div class="acciones">
+    <button class="oscuro" id="btnAbrir" title="Abrir un avance guardado (.json)">Abrir avance</button>
+    <button class="oscuro" id="btnGuardar" title="Descargar el avance para continuar en otro computador">Guardar avance</button>
+    <button class="oscuro" id="btnImprimir">Imprimir</button>
+    <button class="primario" id="btnExportar">Exportar para el sistema</button>
+    <input type="file" id="archivoAvance" accept=".json,application/json" hidden>
+  </div>
+</header>
+
+<main>
+  <div id="avisoGuardado" class="aviso info no-print"></div>
+
+  <section class="card no-print">
+    <h2>1. Datos de la agenda</h2>
+    <p class="ayuda">Servicio o unidad a la que pertenece esta programación. Una unidad puede tener la programación médica y la de enfermería, cada una con su jefatura.</p>
+    <div class="grid-campos">
+      <label class="campo">Servicio / unidad<input id="agServicio" placeholder="Ej. Cardiología Adulto"></label>
+      <label class="campo">Programación
+        <select id="agPrograma"><option value="Médica">Médica</option><option value="Enfermería">Enfermería</option></select>
+      </label>
+      <label class="campo">Jefatura responsable<input id="agJefe" placeholder="Nombre de la jefatura"></label>
+      <label class="campo">Correo de contacto <span class="opc">(opcional)</span><input id="agCorreo" type="email"></label>
+      <label class="campo">Vigencia desde<input id="agDesde" type="date"></label>
+      <label class="campo">Vigencia hasta<input id="agHasta" type="date"></label>
+    </div>
+  </section>
+
+  <div class="layout">
+    <aside class="card no-print">
+      <h2>2. Profesionales</h2>
+      <p class="ayuda">Una ficha por profesional con su semana tipo.</p>
+      <div id="listaProf" class="lista-prof"></div>
+      <div class="fila-acciones"><button class="primario" id="btnAgregarProf">+ Agregar profesional</button></div>
+    </aside>
+
+    <section class="card" id="editor"></section>
+  </div>
+
+  <section id="vistaImpresion" class="solo-print"></section>
+  <div class="pie no-print">Los datos se guardan solo en este navegador. Use «Guardar avance» para respaldarlos o continuar en otro equipo, y «Exportar para el sistema» para entregar la programación al referente.</div>
+</main>
+
+<dialog id="dlgExportar">
+  <div class="contenido">
+    <h3>Exportar para el sistema</h3>
+    <div id="dlgExportarCuerpo"></div>
+    <div class="fila-acciones" style="justify-content:flex-end"><button id="dlgExportarCerrar">Cerrar</button></div>
+  </div>
+</dialog>
+
+<script>__XLSX__</script>
+<script>
+const PERIODO = __PERIODO__;
+// Catálogo: profesión -> proceso -> [actividad, clínica(1/0), requiere rendimiento(1/0), especialidades (0 = todas)]
+const CATALOGO = __CATALOGO__;
+</script>
+<script>
+'use strict';
+const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+const LEYES = ['Ley 19.664 (jornada)', 'Ley 15.076 (turno)', 'Ley 18.834', 'Honorarios'];
+const COLOR_PROCESO = { Ambulatorio: 'var(--amb)', Hospitalizado: 'var(--hosp)', 'Quirúrgico': 'var(--quir)', Urgencia: 'var(--urg)' };
+const CLAVE_LS = `formato-agenda-${PERIODO}`;
+const esMedico = (p) => /M[ée]dico\(a\) Cirujano/i.test(p || '');
+const profesiones = Object.keys(CATALOGO).sort((a, b) => a.localeCompare(b, 'es'));
+const especialidadesMedicas = (() => {
+  const s = new Set();
+  for (const lista of Object.values(CATALOGO[profesiones.find(esMedico)] || {})) for (const a of lista) if (a[3]) a[3].forEach((e) => s.add(e));
+  return [...s].sort((a, b) => a.localeCompare(b, 'es'));
+})();
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+// ---------- Utilidades ----------
+const aMin = (hhmm) => { const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+const aHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const horasTxt = (min) => { const h = min / 60; return `${Number.isInteger(h) ? h : h.toFixed(2).replace(/0$/, '')} h`; };
+const sinTildes = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function rutValido(rut) {
+  const m = /^(\d{1,2}(?:\.?\d{3}){2})-?([\dkK])$/.exec(String(rut || '').trim());
+  if (!m) return false;
+  const num = m[1].replace(/\./g, '');
+  let s = 0, f = 2;
+  for (let i = num.length - 1; i >= 0; i--) { s += Number(num[i]) * f; f = f === 7 ? 2 : f + 1; }
+  const r = 11 - (s % 11);
+  const dv = r === 11 ? '0' : r === 10 ? 'K' : String(r);
+  return dv === m[2].toUpperCase();
+}
+function rutFormato(rut) {
+  const limpio = String(rut || '').replace(/[^0-9kK]/g, '').toUpperCase();
+  if (limpio.length < 2) return rut;
+  return `${limpio.slice(0, -1)}-${limpio.slice(-1)}`;
+}
+function actividadesDe(profesion, proceso, especialidad) {
+  const lista = (CATALOGO[profesion] || {})[proceso] || [];
+  return lista.filter((a) => !a[3] || !especialidad || a[3].includes(especialidad));
+}
+function infoActividad(profesion, proceso, actividad) {
+  return ((CATALOGO[profesion] || {})[proceso] || []).find((a) => a[0] === actividad) || null;
+}
+
+// ---------- Estado ----------
+function estadoVacio() {
+  return {
+    version: 1, periodo: PERIODO,
+    agenda: { servicio: '', programa: 'Médica', jefe: '', correo: '', desde: `${PERIODO}-01-01`, hasta: `${PERIODO}-12-31` },
+    profesionales: [], seleccionado: null,
+  };
+}
+let estado = estadoVacio();
+let ultimoGuardado = null;
+let almacenamiento = false;
+function cargarLocal() {
+  try {
+    localStorage.setItem(`${CLAVE_LS}-prueba`, '1'); localStorage.removeItem(`${CLAVE_LS}-prueba`);
+    almacenamiento = true;
+    const t = localStorage.getItem(CLAVE_LS);
+    if (t) estado = normalizarEstado(JSON.parse(t));
+  } catch { almacenamiento = false; }
+}
+function guardarLocal() {
+  try { localStorage.setItem(CLAVE_LS, JSON.stringify(estado)); ultimoGuardado = new Date(); almacenamiento = true; } catch { ultimoGuardado = null; almacenamiento = false; }
+  pintarAvisoGuardado();
+}
+function normalizarEstado(e) {
+  const base = estadoVacio();
+  const r = { ...base, ...e, agenda: { ...base.agenda, ...(e.agenda || {}) } };
+  r.profesionales = (e.profesionales || []).map((p) => ({
+    id: p.id || uid(), nombre: p.nombre || '', rut: p.rut || '', profesion: p.profesion || '', especialidad: p.especialidad || '',
+    equipo: p.equipo || '', horas: p.horas ?? '', ley: p.ley || '',
+    bloques: (p.bloques || []).map((b) => ({ id: b.id || uid(), dia: b.dia || 'Lunes', desde: b.desde || '', hasta: b.hasta || '', proceso: b.proceso || '', actividad: b.actividad || '', box: b.box || '', cupos: b.cupos ?? '', obs: b.obs || '' })),
+  }));
+  if (!r.profesionales.some((p) => p.id === r.seleccionado)) r.seleccionado = r.profesionales[0]?.id || null;
+  return r;
+}
+const profSel = () => estado.profesionales.find((p) => p.id === estado.seleccionado) || null;
+
+// ---------- Validaciones ----------
+function revisarProfesional(p) {
+  const errores = [];
+  const avisos = [];
+  if (!p.nombre.trim()) errores.push('Falta el nombre.');
+  if (!p.rut.trim()) errores.push('Falta el RUT.');
+  else if (!rutValido(p.rut)) errores.push('El RUT no es válido (revise el dígito verificador).');
+  if (!p.profesion) errores.push('Falta la profesión.');
+  if (esMedico(p.profesion) && !p.especialidad) errores.push('Falta la especialidad.');
+  const filasMal = new Set();
+  let total = 0;
+  const porDia = {};
+  for (const b of p.bloques) {
+    const ini = aMin(b.desde), fin = aMin(b.hasta);
+    const problemas = [];
+    if (ini == null || fin == null) problemas.push('hora');
+    else if (fin <= ini) problemas.push('término antes del inicio');
+    if (!b.proceso) problemas.push('proceso');
+    if (!b.actividad) problemas.push('actividad');
+    else if (b.proceso && !infoActividad(p.profesion, b.proceso, b.actividad)) problemas.push('actividad fuera del catálogo');
+    else if (b.proceso && p.especialidad && !actividadesDe(p.profesion, b.proceso, p.especialidad).some((a) => a[0] === b.actividad)) problemas.push(`actividad no habilitada para ${p.especialidad}`);
+    if (problemas.length) { filasMal.add(b.id); errores.push(`${b.dia} ${b.desde || '--:--'}: revise ${problemas.join(', ')}.`); }
+    if (ini != null && fin != null && fin > ini) {
+      total += fin - ini;
+      (porDia[b.dia] ||= []).push({ id: b.id, ini, fin });
+      const info = b.actividad && b.proceso ? infoActividad(p.profesion, b.proceso, b.actividad) : null;
+      if (info && info[2] && (b.cupos === '' || b.cupos == null)) avisos.push(`${b.dia} ${b.desde}: «${b.actividad}» requiere rendimiento; indique los cupos del bloque.`);
+    }
+  }
+  const choques = new Set();
+  for (const [dia, lista] of Object.entries(porDia)) {
+    lista.sort((a, b) => a.ini - b.ini);
+    for (let i = 1; i < lista.length; i++) {
+      if (lista[i].ini < lista[i - 1].fin) {
+        choques.add(lista[i].id); choques.add(lista[i - 1].id);
+        errores.push(`${dia}: bloques superpuestos ${aHHMM(lista[i - 1].ini)}–${aHHMM(lista[i - 1].fin)} y ${aHHMM(lista[i].ini)}–${aHHMM(lista[i].fin)}.`);
+      }
+    }
+  }
+  choques.forEach((id) => filasMal.add(id));
+  const horas = Number(String(p.horas).replace(',', '.'));
+  if (!p.bloques.length) avisos.push('Aún no tiene bloques.');
+  else if (horas > 0 && Math.abs(total / 60 - horas) > 0.01) avisos.push(`Programadas ${horasTxt(total)} de ${horas} h contratadas (${total / 60 > horas ? 'sobran' : 'faltan'} ${horasTxt(Math.abs(total - horas * 60))}).`);
+  if (!(horas > 0)) avisos.push('Indique las horas contratadas semanales.');
+  return { errores, avisos, filasMal, choques, total };
+}
+
+// ---------- Pintado ----------
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const opciones = (lista, actual, vacio) => `${vacio != null ? `<option value="">${esc(vacio)}</option>` : ''}${lista.map((v) => `<option value="${esc(v)}"${v === actual ? ' selected' : ''}>${esc(v)}</option>`).join('')}`;
+
+function pintarAvisoGuardado() {
+  const n = estado.profesionales.length;
+  const cuando = ultimoGuardado ? ` (último cambio ${ultimoGuardado.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })})` : '';
+  $('avisoGuardado').innerHTML = almacenamiento
+    ? `Lo ingresado se guarda automáticamente en este navegador${cuando} · ${n} profesional${n === 1 ? '' : 'es'}. Al terminar, use <b>Exportar para el sistema</b> y envíe el archivo al referente de programación.`
+    : 'Este navegador no permite guardar automáticamente: use <b>Guardar avance</b> para no perder lo ingresado.';
+  $('avisoGuardado').className = `aviso ${almacenamiento ? 'info' : 'warn'} no-print`;
+}
+
+function pintarAgenda() {
+  const a = estado.agenda;
+  $('agServicio').value = a.servicio; $('agPrograma').value = a.programa; $('agJefe').value = a.jefe;
+  $('agCorreo').value = a.correo; $('agDesde').value = a.desde; $('agHasta').value = a.hasta;
+}
+
+function pintarLista() {
+  const html = estado.profesionales.map((p) => {
+    const r = revisarProfesional(p);
+    const chip = r.errores.length ? `<span class="chip err">${r.errores.length} por corregir</span>`
+      : r.avisos.length ? `<span class="chip warn">${r.avisos.length} aviso${r.avisos.length === 1 ? '' : 's'}</span>`
+        : '<span class="chip ok">Lista</span>';
+    return `<button class="item-prof${p.id === estado.seleccionado ? ' activo' : ''}" data-sel="${p.id}">
+      <div class="n">${esc(p.nombre || 'Sin nombre')}</div>
+      <div class="m">${esc(p.profesion || 'Sin profesión')}${p.especialidad ? ` · ${esc(p.especialidad)}` : ''}</div>
+      <div class="m">${horasTxt(r.total)} programadas${Number(p.horas) > 0 ? ` de ${esc(p.horas)} h` : ''}</div>
+      ${chip}
+    </button>`;
+  }).join('');
+  $('listaProf').innerHTML = html || '<div class="vacio">Aún no hay profesionales.</div>';
+}
+
+function pintarEditor() {
+  const p = profSel();
+  const ed = $('editor');
+  if (!p) {
+    ed.innerHTML = `<div class="vacio"><p><b>Agregue el primer profesional</b> para empezar a programar su semana.</p><button class="primario" data-accion="agregar-prof">+ Agregar profesional</button></div>`;
+    return;
+  }
+  const r = revisarProfesional(p);
+  const procesos = Object.keys(CATALOGO[p.profesion] || {});
+  const bloques = [...p.bloques].sort((a, b) => DIAS.indexOf(a.dia) - DIAS.indexOf(b.dia) || (aMin(a.desde) ?? 9999) - (aMin(b.desde) ?? 9999));
+  let filas = '';
+  let diaActual = null;
+  for (const b of bloques) {
+    if (b.dia !== diaActual) {
+      diaActual = b.dia;
+      const minDia = p.bloques.filter((x) => x.dia === b.dia).reduce((s, x) => { const i = aMin(x.desde), f = aMin(x.hasta); return s + (i != null && f != null && f > i ? f - i : 0); }, 0);
+      filas += `<tr class="dia-sep"><td colspan="10">${b.dia} · ${horasTxt(minDia)}</td></tr>`;
+    }
+    const info = b.proceso && b.actividad ? infoActividad(p.profesion, b.proceso, b.actividad) : null;
+    const acts = b.proceso ? actividadesDe(p.profesion, b.proceso, p.especialidad).map((a) => a[0]) : [];
+    if (b.actividad && !acts.includes(b.actividad)) acts.unshift(b.actividad);
+    const ini = aMin(b.desde), fin = aMin(b.hasta);
+    const dur = ini != null && fin != null && fin > ini ? horasTxt(fin - ini) : '—';
+    const mal = r.filasMal.has(b.id);
+    filas += `<tr class="${mal ? 'con-error' : ''}" data-bloque="${b.id}">
+      <td style="width:120px"><select data-campo="dia">${opciones(DIAS, b.dia)}</select></td>
+      <td style="width:96px"><input type="time" step="300" data-campo="desde" value="${esc(b.desde)}" class="${ini == null || r.choques.has(b.id) ? 'invalido' : ''}"></td>
+      <td style="width:96px"><input type="time" step="300" data-campo="hasta" value="${esc(b.hasta)}" class="${fin == null || (ini != null && fin <= ini) || r.choques.has(b.id) ? 'invalido' : ''}"></td>
+      <td class="horas" style="width:60px">${dur}</td>
+      <td style="width:140px"><select data-campo="proceso" class="${!b.proceso ? 'invalido' : ''}">${opciones(procesos, b.proceso, 'Proceso…')}</select></td>
+      <td style="min-width:260px"><select data-campo="actividad" class="${!b.actividad ? 'invalido' : ''}" ${b.proceso ? '' : 'disabled'}>${opciones(acts, b.actividad, b.proceso ? 'Actividad…' : 'Elija el proceso')}</select></td>
+      <td style="width:80px"><input data-campo="box" value="${esc(b.box)}" placeholder="Box"></td>
+      <td style="width:76px"><input type="number" min="0" step="1" data-campo="cupos" value="${esc(b.cupos)}" placeholder="${info && info[2] ? 'Cupos' : '—'}" ${info && !info[2] ? 'disabled title="Esta actividad no lleva rendimiento"' : ''}></td>
+      <td style="min-width:150px"><input data-campo="obs" value="${esc(b.obs)}" placeholder="Observación"></td>
+      <td style="width:70px; white-space:nowrap"><button class="chico" data-accion="duplicar-bloque" title="Duplicar bloque">⧉</button> <button class="chico peligro" data-accion="borrar-bloque" title="Eliminar bloque">✕</button></td>
+    </tr>`;
+  }
+  const otros = estado.profesionales.filter((x) => x.id !== p.id && x.bloques.length);
+  const diasConBloques = DIAS.filter((d) => p.bloques.some((b) => b.dia === d));
+  ed.innerHTML = `
+    <h2>3. Semana de ${esc(p.nombre || 'profesional sin nombre')}</h2>
+    <p class="ayuda">Complete los datos del profesional y agregue un bloque por cada actividad de su semana tipo. Primero elija el proceso: la lista de actividades muestra solo las del catálogo ministerial para ese proceso${p.especialidad ? ` y la especialidad ${esc(p.especialidad)}` : ''}.</p>
+    <div class="grid-campos">
+      <label class="campo">Nombre completo<input data-prof="nombre" value="${esc(p.nombre)}" class="${!p.nombre.trim() ? 'invalido' : ''}"></label>
+      <label class="campo">RUT<input data-prof="rut" value="${esc(p.rut)}" placeholder="12345678-9" class="${!rutValido(p.rut) ? 'invalido' : ''}"></label>
+      <label class="campo">Profesión<select data-prof="profesion" class="${!p.profesion ? 'invalido' : ''}">${opciones(profesiones, p.profesion, 'Elegir…')}</select></label>
+      ${esMedico(p.profesion)
+        ? `<label class="campo">Especialidad<select data-prof="especialidad" class="${!p.especialidad ? 'invalido' : ''}">${opciones(especialidadesMedicas, p.especialidad, 'Elegir…')}</select></label>`
+        : `<label class="campo">Especialidad / área <span class="opc">(opcional)</span><input data-prof="especialidad" value="${esc(p.especialidad)}" placeholder="No Aplica"></label>`}
+      <label class="campo">Horas contratadas semanales<input type="number" min="0" max="88" step="0.5" data-prof="horas" value="${esc(p.horas)}"></label>
+      <label class="campo">Ley / contrato<select data-prof="ley">${opciones(LEYES, p.ley, 'Elegir…')}</select></label>
+      <label class="campo">Equipo clínico <span class="opc">(opcional)</span><input data-prof="equipo" value="${esc(p.equipo)}"></label>
+    </div>
+    <div class="resumen-horas">
+      <div class="kpi"><div class="v">${horasTxt(r.total)}</div><div class="l">Programadas</div></div>
+      <div class="kpi"><div class="v">${Number(p.horas) > 0 ? `${p.horas} h` : '—'}</div><div class="l">Contratadas</div></div>
+      <div class="kpi"><div class="v">${p.bloques.length}</div><div class="l">Bloques</div></div>
+    </div>
+    ${r.errores.length ? `<div class="aviso err"><b>Por corregir antes de exportar</b><ul class="alertas">${r.errores.slice(0, 12).map((e) => `<li>${esc(e)}</li>`).join('')}${r.errores.length > 12 ? `<li>… y ${r.errores.length - 12} más</li>` : ''}</ul></div>` : ''}
+    ${r.avisos.length ? `<div class="aviso warn" style="margin-top:8px"><ul class="alertas">${r.avisos.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+    <div class="tabla-wrap" style="margin-top:12px">
+      <table class="bloques">
+        <thead><tr><th>Día</th><th>Desde</th><th>Hasta</th><th>Horas</th><th>Proceso</th><th>Actividad</th><th>Box</th><th>Cupos</th><th>Observación</th><th></th></tr></thead>
+        <tbody>${filas || `<tr><td colspan="10" class="vacio">${p.profesion ? 'Sin bloques todavía. Use «+ Agregar bloque».' : 'Elija primero la profesión del profesional.'}</td></tr>`}</tbody>
+      </table>
+    </div>
+    <div class="fila-acciones">
+      <button class="primario" data-accion="agregar-bloque" ${p.profesion ? '' : 'disabled'}>+ Agregar bloque</button>
+      <span class="dias-copia">Copiar
+        <select id="copiaOrigen" style="width:auto">${opciones(diasConBloques, diasConBloques[0])}</select> a
+        ${DIAS.slice(0, 6).map((d) => `<label><input type="checkbox" value="${d}" class="copiaDestino">${d.slice(0, 3)}</label>`).join('')}
+        <button class="chico" data-accion="copiar-dia" ${diasConBloques.length ? '' : 'disabled'}>Copiar día</button>
+      </span>
+      ${otros.length ? `<span class="dias-copia">Usar la semana de <select id="copiaProf" style="width:auto">${otros.map((x) => `<option value="${x.id}">${esc(x.nombre || 'Sin nombre')}</option>`).join('')}</select><button class="chico" data-accion="copiar-prof">Copiar semana</button></span>` : ''}
+      <span style="flex:1"></span>
+      <button class="peligro" data-accion="borrar-prof">Eliminar profesional</button>
+    </div>
+    ${vistaSemana(p, r)}
+  `;
+}
+
+function vistaSemana(p, r) {
+  const validos = p.bloques.map((b) => ({ ...b, ini: aMin(b.desde), fin: aMin(b.hasta) })).filter((b) => b.ini != null && b.fin != null && b.fin > b.ini);
+  if (!validos.length) return '';
+  const dias = DIAS.filter((d, i) => i < 5 || validos.some((b) => b.dia === d));
+  const desde = Math.min(8 * 60, ...validos.map((b) => Math.floor(b.ini / 60) * 60));
+  const hasta = Math.max(17 * 60, ...validos.map((b) => Math.ceil(b.fin / 60) * 60));
+  const pxMin = 0.9;
+  const alto = (hasta - desde) * pxMin;
+  const horas = [];
+  for (let m = desde; m <= hasta; m += 60) horas.push(m);
+  const columnas = dias.map((d) => `<div class="col" style="height:${alto}px">
+      ${horas.map((m) => `<div class="linea" style="top:${(m - desde) * pxMin}px"></div>`).join('')}
+      ${validos.filter((b) => b.dia === d).map((b) => `<div class="bloque-v${r.choques.has(b.id) ? ' choque' : ''}" data-ir="${b.id}" title="${esc(`${b.desde}–${b.hasta} · ${b.proceso} · ${b.actividad}`)}" style="top:${(b.ini - desde) * pxMin}px;height:${Math.max((b.fin - b.ini) * pxMin - 1, 10)}px;background:${COLOR_PROCESO[b.proceso] || 'var(--otro)'}">${esc(b.desde)} ${esc(b.actividad || 'Sin actividad')}</div>`).join('')}
+    </div>`).join('');
+  return `<h2 style="margin-top:18px">Vista semanal</h2>
+    <div class="semana" style="grid-template-columns:44px repeat(${dias.length}, minmax(90px, 1fr))">
+      <div></div>${dias.map((d) => `<div class="cab">${d}</div>`).join('')}
+      <div class="hora" style="height:${alto}px">${horas.map((m) => `<span style="top:${(m - desde) * pxMin}px">${aHHMM(m)}</span>`).join('')}</div>
+      ${columnas}
+    </div>
+    <div class="leyenda">${Object.entries(COLOR_PROCESO).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('')}<span><i style="background:var(--otro)"></i>Otros</span></div>`;
+}
+
+function pintarTodo() { pintarLista(); pintarEditor(); }
+
+// ---------- Acciones ----------
+function agregarProfesional() {
+  const anterior = profSel();
+  const p = { id: uid(), nombre: '', rut: '', profesion: anterior?.profesion || '', especialidad: esMedico(anterior?.profesion) ? anterior.especialidad : '', equipo: '', horas: '', ley: '', bloques: [] };
+  estado.profesionales.push(p);
+  estado.seleccionado = p.id;
+  guardarLocal(); pintarTodo();
+  document.querySelector('[data-prof="nombre"]')?.focus();
+}
+function agregarBloque() {
+  const p = profSel(); if (!p) return;
+  const ultimo = [...p.bloques].sort((a, b) => DIAS.indexOf(a.dia) - DIAS.indexOf(b.dia) || (aMin(a.desde) ?? 0) - (aMin(b.desde) ?? 0)).pop();
+  const inicio = ultimo && aMin(ultimo.hasta) != null ? aMin(ultimo.hasta) : 8 * 60;
+  const terminaDia = inicio >= 17 * 60;
+  const dia = ultimo ? (terminaDia ? DIAS[Math.min(DIAS.indexOf(ultimo.dia) + 1, 6)] : ultimo.dia) : 'Lunes';
+  const ini = terminaDia ? 8 * 60 : inicio;
+  p.bloques.push({ id: uid(), dia, desde: aHHMM(ini), hasta: aHHMM(Math.min(ini + 60, 23 * 60 + 55)), proceso: ultimo?.proceso || '', actividad: '', box: ultimo?.box || '', cupos: '', obs: '' });
+  guardarLocal(); pintarTodo();
+}
+function copiarDia() {
+  const p = profSel(); if (!p) return;
+  const origen = $('copiaOrigen').value;
+  const destinos = [...document.querySelectorAll('.copiaDestino:checked')].map((c) => c.value).filter((d) => d !== origen);
+  if (!destinos.length) { alert('Marque los días a los que quiere copiar.'); return; }
+  const conBloques = destinos.filter((d) => p.bloques.some((b) => b.dia === d));
+  if (conBloques.length && !confirm(`${conBloques.join(', ')} ya tiene bloques: se reemplazarán por los de ${origen}. ¿Continuar?`)) return;
+  p.bloques = p.bloques.filter((b) => !destinos.includes(b.dia));
+  const base = p.bloques.filter((b) => b.dia === origen);
+  for (const d of destinos) for (const b of base) p.bloques.push({ ...b, id: uid(), dia: d });
+  guardarLocal(); pintarTodo();
+}
+function copiarSemanaDe() {
+  const p = profSel(); const otro = estado.profesionales.find((x) => x.id === $('copiaProf').value);
+  if (!p || !otro) return;
+  if (p.bloques.length && !confirm(`Se reemplazarán los ${p.bloques.length} bloques actuales por la semana de ${otro.nombre || 'ese profesional'}. ¿Continuar?`)) return;
+  const mismaProf = otro.profesion === p.profesion;
+  p.bloques = otro.bloques.map((b) => ({ ...b, id: uid(), ...(mismaProf ? {} : { actividad: '' }) }));
+  guardarLocal(); pintarTodo();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  cargarLocal();
+  pintarAgenda(); pintarAvisoGuardado(); pintarTodo();
+
+  for (const [id, campo] of [['agServicio', 'servicio'], ['agPrograma', 'programa'], ['agJefe', 'jefe'], ['agCorreo', 'correo'], ['agDesde', 'desde'], ['agHasta', 'hasta']]) {
+    $(id).addEventListener('change', (e) => { estado.agenda[campo] = e.target.value.trim(); guardarLocal(); });
+  }
+  $('btnAgregarProf').addEventListener('click', agregarProfesional);
+  $('listaProf').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sel]'); if (!b) return;
+    estado.seleccionado = b.dataset.sel; guardarLocal(); pintarTodo();
+  });
+
+  const ed = $('editor');
+  ed.addEventListener('change', (e) => {
+    const p = profSel(); if (!p) return;
+    const t = e.target;
+    if (t.dataset.prof) {
+      let v = t.value;
+      if (t.dataset.prof === 'rut') v = rutFormato(v.trim());
+      p[t.dataset.prof] = typeof v === 'string' ? v.trimStart() : v;
+      if (t.dataset.prof === 'profesion') {
+        if (!esMedico(v)) p.especialidad = '';
+        p.bloques.forEach((b) => { if (b.proceso && !infoActividad(v, b.proceso, b.actividad)) { b.actividad = ''; if (!(CATALOGO[v] || {})[b.proceso]) b.proceso = ''; } });
+      }
+      guardarLocal(); pintarTodo(); return;
+    }
+    const fila = t.closest('[data-bloque]');
+    if (fila && t.dataset.campo) {
+      const b = p.bloques.find((x) => x.id === fila.dataset.bloque); if (!b) return;
+      b[t.dataset.campo] = t.value;
+      if (t.dataset.campo === 'proceso' && !infoActividad(p.profesion, b.proceso, b.actividad)) b.actividad = '';
+      if (t.dataset.campo === 'actividad') { const info = infoActividad(p.profesion, b.proceso, b.actividad); if (info && !info[2]) b.cupos = ''; }
+      guardarLocal(); pintarTodo();
+      const foco = document.querySelector(`[data-bloque="${b.id}"] [data-campo="${t.dataset.campo}"]`); foco?.focus();
+    }
+  });
+  ed.addEventListener('click', (e) => {
+    const ir = e.target.closest('[data-ir]');
+    if (ir) { const f = document.querySelector(`[data-bloque="${ir.dataset.ir}"]`); f?.scrollIntoView({ behavior: 'smooth', block: 'center' }); f?.querySelector('select,input')?.focus(); return; }
+    const btn = e.target.closest('[data-accion]'); if (!btn) return;
+    const p = profSel();
+    const accion = btn.dataset.accion;
+    if (accion === 'agregar-prof') return agregarProfesional();
+    if (!p) return;
+    if (accion === 'agregar-bloque') return agregarBloque();
+    if (accion === 'copiar-dia') return copiarDia();
+    if (accion === 'copiar-prof') return copiarSemanaDe();
+    if (accion === 'borrar-prof') {
+      if (!confirm(`¿Eliminar a ${p.nombre || 'este profesional'} y sus ${p.bloques.length} bloques?`)) return;
+      estado.profesionales = estado.profesionales.filter((x) => x.id !== p.id);
+      estado.seleccionado = estado.profesionales[0]?.id || null;
+      guardarLocal(); pintarTodo(); return;
+    }
+    const fila = btn.closest('[data-bloque]'); if (!fila) return;
+    const idx = p.bloques.findIndex((x) => x.id === fila.dataset.bloque);
+    if (accion === 'borrar-bloque') p.bloques.splice(idx, 1);
+    if (accion === 'duplicar-bloque') {
+      const b = p.bloques[idx]; const ini = aMin(b.hasta); const dur = (aMin(b.hasta) ?? 0) - (aMin(b.desde) ?? 0);
+      p.bloques.push({ ...b, id: uid(), ...(ini != null && dur > 0 ? { desde: aHHMM(ini), hasta: aHHMM(Math.min(ini + dur, 23 * 60 + 55)) } : {}) });
+    }
+    guardarLocal(); pintarTodo();
+  });
+
+  $('btnGuardar').addEventListener('click', () => {
+    const nombre = `Avance agenda ${PERIODO} - ${estado.agenda.servicio || 'sin servicio'}.json`;
+    descargar(new Blob([JSON.stringify(estado, null, 1)], { type: 'application/json' }), nombre);
+  });
+  $('btnAbrir').addEventListener('click', () => $('archivoAvance').click());
+  $('archivoAvance').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    try {
+      const datos = JSON.parse(await f.text());
+      if (!Array.isArray(datos.profesionales)) throw new Error('No es un avance de este formato.');
+      if (estado.profesionales.length && !confirm(`Se reemplazará lo ingresado (${estado.profesionales.length} profesionales) por el avance «${f.name}». ¿Continuar?`)) return;
+      estado = normalizarEstado(datos); guardarLocal(); pintarAgenda(); pintarTodo();
+    } catch (err) { alert(`No se pudo abrir el archivo: ${err.message}`); }
+  });
+  $('btnImprimir').addEventListener('click', () => { pintarImpresion(); window.print(); });
+  $('btnExportar').addEventListener('click', abrirExportar);
+  $('dlgExportarCerrar').addEventListener('click', () => $('dlgExportar').close());
+  $('dlgExportarCuerpo').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-grupo]'); if (!b) return;
+    const g = gruposExportacion(estado)[Number(b.dataset.grupo)];
+    descargar(new Blob([libroGrupo(estado, g)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), nombreArchivo(estado, g));
+    b.textContent = 'Descargado ✓';
+  });
+});
+
+function descargar(blob, nombre) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = nombre.replace(/[\\/:*?"<>|]/g, '-');
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function abrirExportar() {
+  const cuerpo = $('dlgExportarCuerpo');
+  const faltaAgenda = [!estado.agenda.servicio && 'servicio o unidad', !estado.agenda.jefe && 'jefatura'].filter(Boolean);
+  const conErrores = estado.profesionales.filter((p) => revisarProfesional(p).errores.length);
+  const grupos = gruposExportacion(estado);
+  if (!estado.profesionales.length) { cuerpo.innerHTML = '<p>Aún no hay profesionales para exportar.</p>'; $('dlgExportar').showModal(); return; }
+  cuerpo.innerHTML = `
+    ${faltaAgenda.length ? `<div class="aviso warn">Complete en «Datos de la agenda»: ${faltaAgenda.join(' y ')}.</div>` : ''}
+    ${conErrores.length ? `<div class="aviso err" style="margin-top:8px"><b>${conErrores.length} profesional${conErrores.length === 1 ? '' : 'es'} con datos por corregir</b> (${conErrores.map((p) => esc(p.nombre || 'Sin nombre')).join(', ')}). Corríjalos antes de exportar: si no, el sistema rechazará la carga.</div>` : ''}
+    <p style="font-size:13px">Se genera un archivo por profesión${grupos.some((g) => g.especialidad !== 'No Aplica') ? ' y especialidad' : ''}, porque el sistema carga cada uno con su catálogo. Envíelos al referente de programación.</p>
+    <div class="lista-archivos">${grupos.map((g, i) => `<div class="archivo"><div><div class="t">${esc(g.profesion)}${g.especialidad !== 'No Aplica' ? ` · ${esc(g.especialidad)}` : ''}</div><div class="d">${g.profesionales.length} profesional${g.profesionales.length === 1 ? '' : 'es'} · ${g.profesionales.reduce((s, p) => s + p.bloques.length, 0)} bloques</div></div><button class="primario chico" data-grupo="${i}" ${conErrores.some((p) => g.profesionales.includes(p)) ? 'disabled title="Corrija los errores primero"' : ''}>Descargar .xlsx</button></div>`).join('')}</div>
+    <p class="ayuda">El archivo usa el formato de «Cargar agenda desde Excel» de la plataforma: una hoja por profesional con su RUT, nombre, especialidad y bloques (día, horario, proceso, actividad, box y cupos).</p>`;
+  $('dlgExportar').showModal();
+}
+
+// ---------- Exportación (también se usa en las pruebas, sin navegador) ----------
+function gruposExportacion(st) {
+  const grupos = new Map();
+  for (const p of st.profesionales) {
+    if (!p.profesion) continue;
+    const esp = esMedico(p.profesion) ? (p.especialidad || 'Sin especialidad') : 'No Aplica';
+    const k = `${p.profesion}|${esp}`;
+    if (!grupos.has(k)) grupos.set(k, { profesion: p.profesion, especialidad: esp, profesionales: [] });
+    grupos.get(k).profesionales.push(p);
+  }
+  return [...grupos.values()];
+}
+function nombreArchivo(st, g) {
+  return `Agenda ${st.periodo} - ${st.agenda.servicio || 'Servicio'} - ${g.profesion.replace(/\(a\)/g, '')}${g.especialidad !== 'No Aplica' ? ` - ${g.especialidad}` : ''}.xlsx`;
+}
+function libroGrupo(st, g) {
+  const wb = XLSX.utils.book_new();
+  const a = st.agenda;
+  const datos = XLSX.utils.aoa_to_sheet([
+    ['DATOS DE LA AGENDA', ''], [],
+    ['Servicio / unidad', a.servicio], ['Programación', a.programa], ['Jefatura responsable', a.jefe], ['Correo de contacto', a.correo],
+    ['Profesión', g.profesion], ['Especialidad del catálogo', g.especialidad],
+    ['Vigencia desde', a.desde], ['Vigencia hasta', a.hasta], ['Periodo de programación', st.periodo],
+    ['Generado', new Date().toLocaleString('es-CL')], ['Origen', 'Formato de agenda web (sin conexión)'],
+  ]);
+  datos['!cols'] = [{ wch: 28 }, { wch: 60 }];
+  XLSX.utils.book_append_sheet(wb, datos, 'Datos agenda');
+  const usados = new Set(['Datos agenda']);
+  for (const p of g.profesionales) {
+    const bloques = [...p.bloques].sort((x, y) => DIAS.indexOf(x.dia) - DIAS.indexOf(y.dia) || aMin(x.desde) - aMin(y.desde));
+    const total = bloques.reduce((s, b) => s + Math.max(aMin(b.hasta) - aMin(b.desde), 0), 0);
+    const filas = [
+      ['RUT', null, null, null, rutFormato(p.rut)],
+      ['NOMBRE', null, null, null, p.nombre.trim()],
+      ['ESPECIALIDAD', null, null, null, esMedico(p.profesion) ? p.especialidad : (p.especialidad || 'No Aplica')],
+      ['EQUIPO CLINICO', null, null, null, p.equipo || null],
+      ['HORAS CONTRATADAS SEMANALES', null, null, null, p.horas === '' ? null : Number(String(p.horas).replace(',', '.')), null, 'HORAS PROGRAMADAS', Math.round(total / 6) / 10],
+      ['LEY / CONTRATO', null, null, null, p.ley || null],
+      [],
+      ['DIA', 'DESDE', 'HASTA', '∆ HORAS', 'PROCESO', 'ACTIVIDAD', 'BOX', 'CUPOS', 'OBSERVACIÓN'],
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(filas);
+    bloques.forEach((b, i) => {
+      const r = 9 + i;
+      const ini = aMin(b.desde), fin = aMin(b.hasta);
+      ws[`A${r}`] = { t: 's', v: b.dia };
+      ws[`B${r}`] = { t: 'n', v: ini / 1440, z: 'hh:mm' };
+      ws[`C${r}`] = { t: 'n', v: fin / 1440, z: 'hh:mm' };
+      ws[`D${r}`] = { t: 'n', v: (fin - ini) / 1440, z: '[h]:mm' };
+      ws[`E${r}`] = { t: 's', v: b.proceso };
+      ws[`F${r}`] = { t: 's', v: b.actividad };
+      if (b.box) ws[`G${r}`] = { t: 's', v: b.box };
+      if (b.cupos !== '' && b.cupos != null) ws[`H${r}`] = { t: 'n', v: Number(b.cupos) };
+      if (b.obs) ws[`I${r}`] = { t: 's', v: b.obs };
+    });
+    ws['!ref'] = `A1:I${Math.max(8, 8 + bloques.length)}`;
+    ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 8 }, { wch: 9 }, { wch: 16 }, { wch: 55 }, { wch: 10 }, { wch: 8 }, { wch: 40 }];
+    let nombre = (p.nombre.trim() || 'Profesional').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim();
+    for (let n = 2; usados.has(nombre); n++) nombre = `${nombre.slice(0, 27)} (${n})`;
+    usados.add(nombre);
+    XLSX.utils.book_append_sheet(wb, ws, nombre);
+  }
+  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+}
+
+function pintarImpresion() {
+  const a = estado.agenda;
+  $('vistaImpresion').innerHTML = estado.profesionales.map((p) => {
+    const r = revisarProfesional(p);
+    const bloques = [...p.bloques].sort((x, y) => DIAS.indexOf(x.dia) - DIAS.indexOf(y.dia) || (aMin(x.desde) ?? 0) - (aMin(y.desde) ?? 0));
+    return `<div class="hoja-print">
+      <h2 style="margin:0">${esc(a.servicio || 'Servicio')} · Programación ${esc(a.programa.toLowerCase())} ${PERIODO}</h2>
+      <p style="margin:4px 0 10px;font-size:12px">Jefatura: ${esc(a.jefe)} · Vigencia ${esc(a.desde)} a ${esc(a.hasta)}</p>
+      <p style="margin:0 0 8px"><b>${esc(p.nombre)}</b> · RUT ${esc(p.rut)} · ${esc(p.profesion)}${p.especialidad ? ` · ${esc(p.especialidad)}` : ''} · ${esc(p.ley || '')} · Contratadas ${esc(p.horas || '—')} h · Programadas ${horasTxt(r.total)}</p>
+      <table><thead><tr><th>Día</th><th>Desde</th><th>Hasta</th><th>Proceso</th><th>Actividad</th><th>Box</th><th>Cupos</th><th>Observación</th></tr></thead>
+      <tbody>${bloques.map((b) => `<tr><td>${esc(b.dia)}</td><td>${esc(b.desde)}</td><td>${esc(b.hasta)}</td><td>${esc(b.proceso)}</td><td>${esc(b.actividad)}</td><td>${esc(b.box)}</td><td>${esc(b.cupos)}</td><td>${esc(b.obs)}</td></tr>`).join('')}</tbody></table>
+      <p style="margin-top:28px;font-size:12px">Firma jefatura: ______________________________</p>
+    </div>`;
+  }).join('');
+}
+</script>
+</body>
+</html>

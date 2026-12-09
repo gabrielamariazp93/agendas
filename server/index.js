@@ -5,6 +5,7 @@ import cors from 'cors';
 import express from 'express';
 import multer from 'multer';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { PrismaClient } from '@prisma/client';
 import {
   buildSessionExpiry,
@@ -16,13 +17,17 @@ import {
 } from './lib/auth.js';
 import {
   findAgendaRecord,
+  LEY_TURNO,
+  normalizarLeyBloque,
+  normalizarPrograma,
   normalizeAgendaPayload,
   serializeAgenda,
   toAgendaStatus,
   writeAgendaGraph,
 } from './lib/agendas.js';
+import { construirHtmlOffline, normalizarTrabajoOffline, reemplazarProfesionalesYBloques, trabajoDesdeHtml } from './lib/agendaOffline.js';
 import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js';
-import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, tokensNombre, coincideNombre } from './lib/resumenMinisterial.js';
+import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato } from './lib/resumenMinisterial.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
 
@@ -58,7 +63,15 @@ function agregarAGrid(grid, dia, inicioMin, finMin, valorPorBloque) {
   });
 }
 
+// Neon suspende la base tras unos minutos sin uso y tarda en despertar; con el límite por defecto de
+// Prisma (5 s) la primera consulta falla. Se da más margen si la URL no lo trae.
+function urlConMargen(url) {
+  if (!url) return url;
+  const extra = ['connect_timeout=30', 'pool_timeout=30'].filter((p) => !url.includes(p.split('=')[0]));
+  return extra.length ? `${url}${url.includes('?') ? '&' : '?'}${extra.join('&')}` : url;
+}
 const prisma = new PrismaClient({
+  datasources: { db: { url: urlConMargen(process.env.DATABASE_URL) } },
   transactionOptions: {
     maxWait: 10000,
     timeout: 20000,
@@ -71,6 +84,18 @@ process.on('unhandledRejection', (reason) => {
   console.error('Unhandled promise rejection:', reason);
 });
 const app = express();
+// Express 4 no captura los errores de los handlers async: si la base no responde, la petición
+// quedaba colgada para siempre (y la pantalla de carga, pegada). Se envuelven todas las rutas para
+// que el error llegue al manejador del final y el navegador reciba una respuesta.
+for (const metodo of ['get', 'post', 'put', 'patch', 'delete']) {
+  const original = app[metodo].bind(app);
+  app[metodo] = (ruta, ...handlers) => (handlers.length === 0
+    ? original(ruta) // app.get('setting')
+    : original(ruta, ...handlers.map((h) => (typeof h === 'function' && h.length < 4
+      ? (req, res, next) => { try { const r = h(req, res, next); if (r?.catch) r.catch(next); } catch (e) { next(e); } }
+      : h))));
+}
+const esErrorDeConexion = (err) => /P1001|P1002|P1017|P2024|Can't reach database|connection pool|ECONNRESET|ETIMEDOUT/i.test(`${err?.code || ''} ${err?.message || ''}`);
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || '0.0.0.0';
 const __filename = fileURLToPath(import.meta.url);
@@ -79,6 +104,40 @@ const distDir = path.resolve(__dirname, '../dist');
 
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
+// Modo extracción (AGENDAS_EXTRACCION=1, pensado para el equipo local en una red lenta): la lista
+// de agendas sale de la copia guardada en disco y no se consulta la base en cada carga. Lo que se
+// modifica desde esta misma aplicación sí se refleja: cada cambio exitoso marca su agenda y en la
+// próxima carga se vuelve a bajar solo esa. El resto se actualiza a pedido (POST /api/extraccion/actualizar).
+const MODO_EXTRACCION = process.env.AGENDAS_EXTRACCION === '1';
+const agendasSucias = new Set();
+let revisarTodasLasAgendas = false;
+app.use((req, res, next) => {
+  if (MODO_EXTRACCION && req.method !== 'GET' && req.path.startsWith('/api/agendas')) {
+    const m = /^\/api\/agendas\/([^/]+)/.exec(req.path);
+    const id = m ? decodeURIComponent(m[1]) : null;
+    res.on('finish', () => {
+      if (res.statusCode >= 400 || id === 'import-excel' && req.path.endsWith('/preview')) return;
+      // Alta, sincronización masiva o carga desde Excel: se revisan todas (solo baja las cambiadas).
+      if (!id || id === 'sync' || id === 'import-excel') revisarTodasLasAgendas = true;
+      else agendasSucias.add(id);
+    });
+  }
+  next();
+});
+// Respuestas JSON grandes comprimidas con gzip (la nómina, los tableros y las agendas pesan cientos
+// de KB o varios MB y la red del hospital puede ser muy lenta).
+app.use((req, res, next) => {
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    const json = res.json.bind(res);
+    res.json = (body) => {
+      const texto = JSON.stringify(body);
+      if (texto === undefined || texto.length < 20000) return json(body);
+      res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+      return res.send(zlib.gzipSync(texto));
+    };
+  }
+  next();
+});
 
 const ROLE_LABELS = {
   admin: 'Administrador',
@@ -361,8 +420,19 @@ function buildAgendaWhereForUser(user, query) {
   }
   if (user.role === 'jefe_servicio') {
     where.serviceId = { in: user.serviceIds?.length ? user.serviceIds : ['__no_service__'] };
+    if (user.programa) where.programa = user.programa;
   }
   return where;
+}
+
+// Un jefe con jefatura de una sola programación (ej. enfermería) no ve ni toca la otra de su unidad.
+function programaDelJefe(user, agenda) {
+  return user.role !== 'jefe_servicio' || !user.programa || (agenda.programa || 'MEDICA') === user.programa;
+}
+
+// Jefe de servicio a cargo de esta agenda: de su servicio y de su programación.
+function esJefeDeLaAgenda(user, agenda) {
+  return user.role === 'jefe_servicio' && !!user.serviceIds?.includes(agenda.serviceId) && programaDelJefe(user, agenda);
 }
 
 async function loadAgendaOr404(externalId, res) {
@@ -375,15 +445,23 @@ async function loadAgendaOr404(externalId, res) {
 }
 
 function canViewAgenda(user, agenda) {
-  return isPrivilegedRole(user.role) || (user.role === 'jefe_servicio' && !!user.serviceIds?.includes(agenda.serviceId));
+  return isPrivilegedRole(user.role) || esJefeDeLaAgenda(user, agenda);
 }
 
 function canEditAgenda(user, agenda) {
   return user.role === 'admin'
-    || (user.role === 'jefe_servicio' && !!user.serviceIds?.includes(agenda.serviceId) && ['borrador', 'rechazada'].includes(agenda.status))
+    || (esJefeDeLaAgenda(user, agenda) && ['borrador', 'rechazada'].includes(agenda.status))
     // El referente de programación puede corregir directamente una agenda que el servicio le
     // envió (antes de aprobarla o rechazarla). Cada cambio queda en AgendaAudit con su usuario.
-    || (user.role === 'referente_programacion' && agenda.status === 'enviada');
+    || (user.role === 'referente_programacion' && agenda.status === 'enviada')
+    // ...y arma las agendas sin jefe de servicio asignado (procesos o unidades que recién
+    // empiezan a planificarse, creadas por él) mientras están en borrador o rechazadas.
+    || (user.role === 'referente_programacion' && agendaDelReferente(agenda));
+}
+
+// Agenda que gestiona el referente: sin jefe de servicio a cargo y aún editable.
+function agendaDelReferente(agenda) {
+  return !agenda.chiefUserId && ['borrador', 'rechazada'].includes(agenda.status);
 }
 
 async function createAudit(tx, agendaId, actorUser, action, entityType, entityId, payload) {
@@ -631,7 +709,7 @@ function transitionDefinition(targetStatus) {
   }[targetStatus] ?? null;
 }
 
-app.use(authMiddleware);
+app.use((req, res, next) => { authMiddleware(req, res, next).catch(next); });
 
 app.get('/healthz', (_req, res) => {
   res.status(200).json({
@@ -641,23 +719,14 @@ app.get('/healthz', (_req, res) => {
   });
 });
 
+// Liviano: se llama en cada carga de la aplicación (antes contaba todas las filas de 4 tablas).
 app.get('/api/health', async (_req, res) => {
-  const [serviceCount, agendaCount, professionalCount, blockCount] = await Promise.all([
-    prisma.service.count(),
-    prisma.agenda.count(),
-    prisma.agendaProfessional.count(),
-    prisma.agendaBlock.count(),
-  ]);
-
-  res.json({
-    ok: true,
-    database: 'postgresql',
-    serviceCount,
-    agendaCount,
-    professionalCount,
-    blockCount,
-    timestamp: new Date().toISOString(),
-  });
+  try {
+    await prisma.$queryRaw`select 1`;
+    res.json({ ok: true, database: 'postgresql', timestamp: new Date().toISOString() });
+  } catch (err) {
+    res.status(503).json({ ok: false, error: 'Sin conexión con la base de datos.' });
+  }
 });
 
 app.get('/api/bootstrap', async (_req, res) => {
@@ -772,6 +841,7 @@ app.post('/api/users', async (req, res) => {
   const role = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const serviceId = typeof req.body?.serviceId === 'string' && req.body.serviceId.trim() ? req.body.serviceId.trim() : null;
+  const programa = normalizarPrograma(req.body?.programa);
 
   if (!name || !email || !role || !password) {
     res.status(400).json({ error: 'name, email, role y password son obligatorios.' });
@@ -800,6 +870,7 @@ app.post('/api/users', async (req, res) => {
         role,
         passwordHash: hashPassword(password),
         serviceId: role === 'jefe_servicio' ? serviceId : null,
+        programa: role === 'jefe_servicio' ? programa : null,
       },
       include: { service: true },
     });
@@ -811,6 +882,20 @@ app.post('/api/users', async (req, res) => {
     }
     throw error;
   }
+});
+
+// Cambia la programación a cargo de un jefe de servicio (médica, enfermería o todas).
+app.patch('/api/users/:id', async (req, res) => {
+  if (!requireRoles(req, res, ['admin'])) return;
+  const user = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!user) return res.status(404).json({ error: 'Usuario no encontrado.' });
+  if (user.role !== 'jefe_servicio') return res.status(400).json({ error: 'Solo los jefes de servicio tienen programación a cargo.' });
+  const actualizado = await prisma.user.update({
+    where: { id: user.id },
+    data: { programa: normalizarPrograma(req.body?.programa) },
+    include: { service: true },
+  });
+  res.json(serializeUser(actualizado));
 });
 
 const HR_ROLES = ['admin', 'subdirector', 'referente_programacion'];
@@ -893,27 +978,35 @@ app.get('/api/hr/personas', async (req, res) => {
     res.json({ items: [] });
     return;
   }
-  const planta = typeof req.query.planta === 'string' && req.query.planta.trim()
-    ? req.query.planta.trim().toUpperCase()
-    : 'MEDICOS';
+  // Sin planta: todas las plantas profesionales (antes solo médicos y no aparecían enfermeras, etc.).
+  const plantaPedida = typeof req.query.planta === 'string' && req.query.planta.trim() ? req.query.planta.trim().toUpperCase() : null;
   const qNorm = normalizeText(q);
+  // Búsqueda por nombre o por RUT.
+  const qRut = q.replace(/[^0-9kK]/g, '');
 
-  const contracts = await prisma.hrContract.findMany({ where: { planta } });
+  const { stamp } = await cargasDotacion();
+  const contracts = (await contratosProfesionales(stamp)).filter((c) => !plantaPedida || c.planta === plantaPedida);
   const now = new Date();
   const porRut = new Map();
   for (const c of contracts) {
-    if (!normalizeText(c.nombreFuncionario).includes(qNorm)) continue;
+    const coincide = normalizeText(c.nombreFuncionario).includes(qNorm) || (qRut.length >= 4 && String(c.rut).startsWith(qRut.replace(/[kK]$/, '')));
+    if (!coincide) continue;
+    const vigente = (!c.fechaInicioContrato || c.fechaInicioContrato <= now) && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= now);
     if (!porRut.has(c.rut)) {
       porRut.set(c.rut, {
         rut: c.rut, dv: c.dv, nombreFuncionario: c.nombreFuncionario,
-        cargos: new Set(), unidades: new Set(), horasContratadas: 0,
+        cargos: new Set(), unidades: new Set(), horasContratadas: 0, contratos: [],
       });
     }
     const p = porRut.get(c.rut);
     if (c.cargo) p.cargos.add(c.cargo);
     if (c.unidadDescripcion) p.unidades.add(c.unidadDescripcion);
-    const vigente = (!c.fechaInicioContrato || c.fechaInicioContrato <= now) && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= now);
-    if (c.ley === 'LEY 19.664' && vigente) p.horasContratadas += c.numeroHoras || 0;
+    if (!vigente) continue;
+    if (!/15\.?076/.test(c.ley || '')) p.horasContratadas += c.numeroHoras || 0;
+    p.contratos.push({
+      clave: claveContrato(c), correlativo: c.correlativo || '', ley: c.ley || '', horas: c.numeroHoras || 0,
+      unidad: c.unidadDescripcion || '', cargo: c.cargo || '', dispositivo: c.dispositivo || 'HOSPITAL',
+    });
   }
 
   const items = [...porRut.values()]
@@ -924,6 +1017,7 @@ app.get('/api/hr/personas', async (req, res) => {
       cargo: [...p.cargos].join(' / '),
       unidad: [...p.unidades].join(' / '),
       horasContratadas: Math.round(p.horasContratadas * 10) / 10,
+      contratos: p.contratos.sort((a, b) => (Number(a.correlativo) || 0) - (Number(b.correlativo) || 0)),
     }))
     .sort((a, b) => a.nombreFuncionario.localeCompare(b.nombreFuncionario))
     .slice(0, 20);
@@ -964,10 +1058,10 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
       select: {
         serviceName: true,
         serviceSpecialty: true,
-        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true } },
+        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true, hrContrato: true } },
         blocks: {
           select: {
-            professionalId: true, process: true, activity: true, durationMinutes: true, isShift: true,
+            professionalId: true, process: true, activity: true, durationMinutes: true, isShift: true, ley: true,
             hasPerformance: true, performance: true, isClinical: true,
             catalogActivity: { select: { specialty: true, activity: true, rawType: true, rawPerformanceFlag: true, isClinical: true, hasPerformance: true } },
           },
@@ -985,7 +1079,7 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
   // ?dispositivo=HOSPITAL|CESAM_CENTRO|CESAM_CIAS|ODONTOLOGIA: un archivo por dispositivo, cruzado
   // con su propia Dotación (así se envía el formato ministerial). Vacío = todo junto.
   const dispositivo = DISPOSITIVO_IDS.includes(req.query.dispositivo) ? req.query.dispositivo : null;
-  const { buffer } = construirResumenMinisterial({ agendas, contratos, catalogo, directivos, dispositivo });
+  const { buffer } = construirResumenMinisterial({ agendas, contratos: sinContratosRepetidos(contratos), catalogo, directivos, dispositivo });
   const sufijo = (dispositivo ? `_${dispositivo}` : '')
     + (pedidos && pedidos.length === 1 ? `_${normalizeText(pedidos[0]).replace(/[^A-Z0-9]+/g, '_')}` : '');
   const nombre = `Resumen_programacion_${periodo}${sufijo}.xlsx`;
@@ -1002,8 +1096,9 @@ app.put('/api/hr/directivos/:rut', async (req, res) => {
   if (!requireRoles(req, res, HR_ROLES)) return;
   const rut = String(req.params.rut || '').trim();
   const cargo = typeof req.body?.cargo === 'string' ? req.body.cargo.trim() : '';
-  if (!rut || !cargo) return res.status(400).json({ error: 'Indica el RUT y el cargo directivo.' });
-  const data = { cargo: cargo.slice(0, 120), createdBy: req.authUser.name || null };
+  if (!rut || !cargo) return res.status(400).json({ error: 'Indica el RUT y el cargo.' });
+  const tipo = TIPOS_SIN_AGENDA[req.body?.tipo] ? req.body.tipo : 'DIRECTIVO';
+  const data = { cargo: cargo.slice(0, 120), tipo, createdBy: req.authUser.name || null };
   const row = await prisma.hrDirectivo.upsert({ where: { rut }, create: { rut, ...data }, update: data });
   res.json(row);
 });
@@ -1039,16 +1134,29 @@ async function cargasDotacion() {
 // planilla nueva, así que se vuelve a leer solo si cambió la firma de las cargas.
 // Bajarlos cada vez tardaba entre 3 y 14 s contra Neon.
 let cacheContratos = { stamp: undefined, rows: [] };
+// La planilla Minsal repite el contrato de un reemplazante cuando el titular tiene dos ausencias
+// seguidas (ej. licencia maternal + postnatal parental). Desde ahora el parser deja una sola fila,
+// pero esto también depura lo ya cargado: mismo RUT, dispositivo, correlativo, ley y horas = un contrato.
+function sinContratosRepetidos(contratos) {
+  const vistos = new Set();
+  return contratos.filter((c) => {
+    const k = [c.rut, c.dispositivo || 'HOSPITAL', c.correlativo || '', c.ley || '', c.numeroHoras ?? ''].join('|');
+    if (vistos.has(k)) return false;
+    vistos.add(k);
+    return true;
+  });
+}
+
 async function contratosProfesionales(stamp) {
   if (cacheContratos.stamp === stamp) return cacheContratos.rows;
-  const rows = await prisma.hrContract.findMany({
+  const rows = sinContratosRepetidos(await prisma.hrContract.findMany({
     where: { planta: { in: PLANTAS_PROFESIONALES } },
     select: {
       rut: true, dv: true, nombreFuncionario: true, planta: true, cargo: true, unidadDescripcion: true,
       funcionDescripcion: true, correlativo: true, ley: true, numeroHoras: true,
       fechaInicioContrato: true, fechaTerminoContrato: true, dispositivo: true, sistemaTurno: true,
     },
-  });
+  }));
   cacheContratos = { stamp, rows };
   return rows;
 }
@@ -1072,10 +1180,11 @@ app.get('/api/hr/summary', async (req, res) => {
     prisma.hrDirectivo.findMany(),
     prisma.agendaProfessional.findMany({
       where: { agenda: { planningPeriod: periodo } },
-      select: { id: true, name: true, rut: true, agenda: { select: { serviceName: true } } },
+      select: { id: true, name: true, rut: true, hrContrato: true, agenda: { select: { serviceName: true } } },
     }),
+    // Por profesional y ley: las actividades marcadas Ley 15.076 van a su contrato de turno.
     prisma.agendaBlock.groupBy({
-      by: ['professionalId'],
+      by: ['professionalId', 'ley'],
       where: { isShift: false, agenda: { planningPeriod: periodo } },
       _sum: { durationMinutes: true },
     }),
@@ -1084,85 +1193,144 @@ app.get('/api/hr/summary', async (req, res) => {
   const directivos = new Map(directivosRows.map((d) => [d.rut, d]));
 
   const now = new Date();
-  const porRut = new Map(); // rut -> { nombre, cargo, unidad, horasContratadas, tieneTurno, dv }
+  // Una fila por contrato (RUT + dispositivo + correlativo): dos contratos son dos líneas distintas.
+  const porRut = new Map(); // rut -> [contrato]
   for (const c of contracts) {
     // Solo contratos vigentes: quien ya no tiene contrato no debe aparecer como pendiente.
     const vigente = (!c.fechaInicioContrato || c.fechaInicioContrato <= now) && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= now);
     if (!vigente) continue;
-    if (!porRut.has(c.rut)) {
-      porRut.set(c.rut, {
-        rut: c.rut, dv: c.dv, nombre: c.nombreFuncionario, cargos: new Set(), unidades: new Set(),
-        plantas: new Set(), dispositivos: new Set(), correlativos: new Set(), funciones: new Set(), horasContratadas: 0, tieneTurno: false,
-      });
-    }
-    const acc = porRut.get(c.rut);
-    acc.plantas.add(c.planta);
-    acc.dispositivos.add(c.dispositivo || 'HOSPITAL');
-    if (c.funcionDescripcion) acc.funciones.add(c.funcionDescripcion);
-    if (c.cargo) acc.cargos.add(c.cargo);
-    if (c.unidadDescripcion) acc.unidades.add(c.unidadDescripcion);
-    if (c.correlativo) acc.correlativos.add(c.correlativo);
-    // Ley 15.076 = turno (Art. 15): no es jornada programable en agenda.
-    if (c.sistemaTurno) acc.tieneTurno = true;
-    if (c.ley === 'LEY 15.076') { acc.tieneTurno = true; continue; }
-    acc.horasContratadas += c.numeroHoras || 0;
+    if (!porRut.has(c.rut)) porRut.set(c.rut, []);
+    porRut.get(c.rut).push(c);
   }
+  const numCorr = (c) => { const n = Number(c.correlativo); return Number.isFinite(n) ? n : Infinity; };
+  // Ley 15.076 = turno (Art. 15): no es jornada programable en agenda.
+  const esContratoTurno = (c) => /15\.?076/.test(c.ley || '');
 
   // Todos los profesionales ya cargados (de cualquier servicio) con sus horas de jornada
   // programadas (excluye turno) y en qué agenda(s) aparecen — se cruza en memoria porque el
   // universo de profesionales es chico (unos cientos), no miles.
-  const minutos = new Map(minutosPorProf.map((g) => [g.professionalId, g._sum.durationMinutes || 0]));
-  const professionals = professionalsRaw.map((p) => ({ ...p, minutos: minutos.get(p.id) || 0 }));
+  const minutos = new Map(); // professionalId -> { jornada, turno }
+  for (const g of minutosPorProf) {
+    const m = minutos.get(g.professionalId) || { jornada: 0, turno: 0 };
+    if (g.ley === LEY_TURNO) m.turno += g._sum.durationMinutes || 0;
+    else m.jornada += g._sum.durationMinutes || 0;
+    minutos.set(g.professionalId, m);
+  }
+  const professionals = professionalsRaw.map((p) => {
+    const m = minutos.get(p.id) || { jornada: 0, turno: 0 };
+    return { ...p, minutos: m.jornada + m.turno, minutosJornada: m.jornada, minutosTurno: m.turno };
+  });
 
   // Cruce por nombre solo para quienes aún no tienen RUT en la agenda: Dotación usa
   // "APELLIDOS NOMBRES" y la agenda suele usar "Nombre Apellido", así que se compara por palabras.
   const sinRut = professionals.filter((p) => !p.rut).map((p) => ({ p, tokens: tokensNombre(p.name) }));
 
+  const r1 = (v) => Math.round(v * 10) / 10;
   const resultado = [];
-  for (const acc of porRut.values()) {
-    let matches = professionals.filter((p) => p.rut && p.rut === acc.rut);
+  for (const [rut, contratosRut] of porRut) {
+    const c0 = contratosRut[0];
+    let matches = professionals.filter((p) => p.rut && p.rut === rut);
     let coincidenciaPorNombre = false;
     if (matches.length === 0) {
-      const tokensDot = tokensNombre(acc.nombre);
+      const tokensDot = tokensNombre(c0.nombreFuncionario);
       matches = sinRut.filter((x) => coincideNombre(x.tokens, tokensDot)).map((x) => x.p);
       coincidenciaPorNombre = matches.length > 0;
     }
-    const horasProgramadas = matches.reduce(
-      (sum, p) => sum + p.minutos / 60,
-      0
-    );
     const servicios = [...new Set(matches.map((p) => p.agenda.serviceName))];
-    // Cargo directivo: lo que el contrato tenga sin agendar es Gestión Organizacional.
-    const dir = directivos.get(acc.rut);
-    const horasGestion = dir ? Math.max(0, acc.horasContratadas - horasProgramadas) : 0;
+    const dir = directivos.get(rut);
     // Sugerencia (no se aplica sola): Dotación a veces trae la función directiva.
-    const funcionDirectiva = [...acc.funciones, ...acc.cargos].find((f) => DIRECTIVO_RE.test(normalizeText(f)));
-    resultado.push({
-      rut: acc.rut,
-      dv: acc.dv,
-      nombre: acc.nombre,
-      cargo: [...acc.cargos].join(' / '),
-      unidad: [...acc.unidades].join(' / '),
-      cargos: [...acc.cargos].sort(),
-      unidades: [...acc.unidades].sort(),
-      planta: [...acc.plantas].join(' / '),
-      dispositivos: DISPOSITIVO_IDS.filter((d) => acc.dispositivos.has(d)),
-      correlativos: [...acc.correlativos].sort(),
-      tieneTurno: acc.tieneTurno,
-      horasContratadas: Math.round(acc.horasContratadas * 10) / 10,
-      horasProgramadas: Math.round(horasProgramadas * 10) / 10,
-      horasPendientes: Math.round((acc.horasContratadas - horasProgramadas - horasGestion) * 10) / 10,
-      horasGestion: Math.round(horasGestion * 10) / 10,
-      funciones: [...acc.funciones].sort(),
-      directivo: dir ? { cargo: dir.cargo, marcadoPor: dir.createdBy, fecha: dir.updatedAt } : null,
-      sugerenciaDirectivo: !dir && funcionDirectiva ? funcionDirectiva : null,
-      servicios,
-      coincidenciaPorNombre,
-      sinAgendar: matches.length === 0,
-    });
+    const funcionDirectiva = contratosRut.flatMap((c) => [c.funcionDescripcion, c.cargo]).find((f) => f && DIRECTIVO_RE.test(normalizeText(f)));
+
+    // Reparto de las horas programadas de la persona entre sus contratos de jornada, en orden de
+    // correlativo, hasta completar las horas de cada uno (mismo criterio que el resumen
+    // ministerial). Lo que sobra queda en el último.
+    // Las actividades marcadas Ley 15.076 se reparten entre los contratos 15.076 (turno) y el resto
+    // entre los de jornada. Si la persona no tiene contrato del tipo, van a los del otro tipo.
+    const ordenados = contratosRut.slice().sort((a, b) => numCorr(a) - numCorr(b));
+    const asignado = new Map(ordenados.map((c) => [c, 0]));
+    // Profesionales de agenda vinculados a un contrato específico: sus horas van enteras a ese
+    // contrato. Los demás se reparten después, llenando lo que les quede libre a los contratos.
+    const porClave = new Map(ordenados.map((c) => [claveContrato(c), c]));
+    const contratoDe = (p) => (p.hrContrato ? porClave.get(p.hrContrato) || null : null);
+    for (const p of matches) {
+      const c = contratoDe(p);
+      if (c) asignado.set(c, asignado.get(c) + (p.minutosJornada + p.minutosTurno) / 60);
+    }
+    const sinVinculo = matches.filter((p) => !contratoDe(p));
+    const repartir = (contratos, horas) => {
+      let resto = horas;
+      const conHoras = contratos.filter((c) => (c.numeroHoras || 0) > 0);
+      const destino = conHoras.length ? conHoras : contratos;
+      destino.forEach((c, idx) => {
+        const libre = Math.max(0, (c.numeroHoras || 0) - asignado.get(c));
+        const toma = idx === destino.length - 1 ? resto : Math.min(resto, libre);
+        asignado.set(c, (asignado.get(c) || 0) + toma);
+        resto -= toma;
+      });
+    };
+    const deTurno = ordenados.filter(esContratoTurno);
+    const deJornada = ordenados.filter((c) => !esContratoTurno(c));
+    const horasJornada = sinVinculo.reduce((s, p) => s + p.minutosJornada / 60, 0);
+    const horasTurno = sinVinculo.reduce((s, p) => s + p.minutosTurno / 60, 0);
+    if (horasJornada > 0) repartir(deJornada.length ? deJornada : deTurno, horasJornada);
+    if (horasTurno > 0) repartir(deTurno.length ? deTurno : deJornada, horasTurno);
+    const tieneTurnoPersona = contratosRut.some((c) => c.sistemaTurno || esContratoTurno(c));
+
+    for (const [n, c] of ordenados.entries()) {
+      const turno = esContratoTurno(c);
+      // Ley 15.076: sus horas se programan (actividades marcadas como 15.076) y cuentan contra el
+      // contrato, igual que la planilla Minsal (Sistema de Turno = Sí).
+      const horasContratadas = c.numeroHoras || 0;
+      const horasProgramadas = asignado.get(c) || 0;
+      // Marcado (directivo, área no clínica o de gestión clínica): lo que el contrato de jornada
+      // tenga sin agendar va a la actividad de su marca.
+      const horasGestion = dir && !turno ? Math.max(0, horasContratadas - horasProgramadas) : 0;
+      resultado.push({
+        // Único aunque la planilla repita el correlativo (ej. dos contratos "1" con distinta ley):
+        // se usa como key de la fila y una key repetida dejaba filas viejas al filtrar.
+        id: `${rut}|${c.dispositivo || 'HOSPITAL'}|${c.correlativo || ''}|${c.ley || ''}|${n}`,
+        rut,
+        dv: c.dv,
+        nombre: c.nombreFuncionario,
+        correlativo: c.correlativo || '',
+        correlativos: c.correlativo ? [c.correlativo] : [],
+        contratosDelRut: ordenados.length,
+        ley: c.ley || '',
+        cargo: c.cargo || '',
+        unidad: c.unidadDescripcion || '',
+        cargos: c.cargo ? [c.cargo] : [],
+        unidades: c.unidadDescripcion ? [c.unidadDescripcion] : [],
+        planta: c.planta,
+        dispositivos: [c.dispositivo || 'HOSPITAL'],
+        tieneTurno: turno || !!c.sistemaTurno || tieneTurnoPersona,
+        contratoTurno: turno,
+        horasTurno: turno ? r1(c.numeroHoras || 0) : 0,
+        horasContratadas: r1(horasContratadas),
+        horasProgramadas: r1(horasProgramadas),
+        horasPendientes: r1(horasContratadas - horasProgramadas - horasGestion),
+        horasGestion: r1(horasGestion),
+        funciones: c.funcionDescripcion ? [c.funcionDescripcion] : [],
+        directivo: dir ? { cargo: dir.cargo, tipo: dir.tipo || 'DIRECTIVO', marcadoPor: dir.createdBy, fecha: dir.updatedAt } : null,
+        sugerenciaDirectivo: !dir && funcionDirectiva ? funcionDirectiva : null,
+        // Clave del contrato (para vincular una agenda a él) y servicios: los vinculados a este
+        // contrato más los sin vínculo (que se reparten entre todos sus contratos).
+        clave: claveContrato(c),
+        serviciosVinculados: [...new Set(matches.filter((p) => contratoDe(p) === c).map((p) => p.agenda.serviceName))],
+        servicios: ordenados.length > 1
+          ? [...new Set(matches.filter((p) => !contratoDe(p) || contratoDe(p) === c).map((p) => p.agenda.serviceName))]
+          : servicios,
+        coincidenciaPorNombre,
+        sinAgendar: matches.length === 0,
+      });
+    }
   }
 
-  resultado.sort((a, b) => b.horasPendientes - a.horasPendientes);
+  // Por pendientes de la persona (suma de sus contratos), con sus contratos juntos y por correlativo.
+  const pendientesRut = new Map();
+  for (const r of resultado) pendientesRut.set(r.rut, (pendientesRut.get(r.rut) || 0) + r.horasPendientes);
+  resultado.sort((a, b) => pendientesRut.get(b.rut) - pendientesRut.get(a.rut)
+    || a.rut.localeCompare(b.rut)
+    || (Number(a.correlativo) || 0) - (Number(b.correlativo) || 0));
 
   res.json({
     planta,
@@ -1409,20 +1577,216 @@ app.get('/api/pabellon/capacidad', async (req, res) => {
   });
 });
 
+// Caché en memoria de todas las agendas con sus bloques (es la carga inicial de la aplicación y la
+// más pesada: decenas de miles de bloques). Cada agenda tiene una "huella" (su updatedAt + conteo
+// y último cambio de sus profesionales, bloques e historial) y solo se vuelven a bajar las agendas cuya huella cambió,
+// de a pocas por consulta y con reintentos. Bajarlas todas en una sola consulta (miles de bloques)
+// se cortaba en redes lentas. La caché también se guarda en disco (.cache/), así un reinicio del
+// servidor no obliga a bajar todo de nuevo.
+let cacheAgendas = null; // { sello, filas: [{ id, huella, orden, serviceId, serviceName, status, programa, json }], todoGzip }
+let cargaAgendasEnCurso = null;
+const CACHE_AGENDAS_ARCHIVO = path.resolve(__dirname, '../.cache/agendas.json.gz');
+const AGENDAS_POR_CONSULTA = 2;
+// Con una caché anterior, si la actualización tarda más que esto se responde con lo que hay
+// (y la actualización sigue en segundo plano) para que la aplicación no quede pegada.
+const ESPERA_MAX_ACTUALIZACION_MS = 20000;
+
+async function huellasAgendas() {
+  const rows = await prisma.$queryRaw`select a.id,
+      concat_ws('|', a."updatedAt", p.n, p.m, b.n, b.m, h.n, h.m) as huella
+    from "Agenda" a
+    left join (select "agendaId", count(*)::int n, max("updatedAt") m from "AgendaProfessional" group by 1) p on p."agendaId" = a.id
+    left join (select "agendaId", count(*)::int n, max("updatedAt") m from "AgendaBlock" group by 1) b on b."agendaId" = a.id
+    left join (select "agendaId", count(*)::int n, max("updatedAt") m from "AgendaHistory" group by 1) h on h."agendaId" = a.id`;
+  return new Map(rows.map((r) => [r.id, String(r.huella)]));
+}
+
+// La caché en disco puede estar incompleta (una carga que la red cortó a medias): `completa` dice
+// si se puede mostrar. Una incompleta solo sirve para no volver a bajar lo que ya se bajó.
+function leerCacheAgendasDisco() {
+  try {
+    const d = JSON.parse(zlib.gunzipSync(fs.readFileSync(CACHE_AGENDAS_ARCHIVO)).toString('utf8'));
+    if (!Array.isArray(d?.filas)) return null;
+    return {
+      sello: d.sello, completa: d.completa !== false, generada: d.generada ?? null, filas: d.filas,
+      todoGzip: zlib.gzipSync(JSON.stringify(d.filas.map((f) => f.json))),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function guardarCacheAgendasDisco(cache) {
+  try {
+    fs.mkdirSync(path.dirname(CACHE_AGENDAS_ARCHIVO), { recursive: true });
+    const tmp = `${CACHE_AGENDAS_ARCHIVO}.tmp`;
+    fs.writeFileSync(tmp, zlib.gzipSync(JSON.stringify({ sello: cache.sello, completa: cache.completa !== false, generada: cache.generada ?? null, filas: cache.filas })));
+    fs.renameSync(tmp, CACHE_AGENDAS_ARCHIVO);
+  } catch (err) {
+    console.warn('No se pudo guardar la caché de agendas en disco:', err.message);
+  }
+}
+
+async function conReintentos(fn, intentos = 6) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (i >= intentos) throw err;
+      console.warn(`Reintento ${i} al bajar agendas: ${err.message.split('\n').pop()}`);
+      await new Promise((r) => setTimeout(r, 1500 * i));
+    }
+  }
+}
+
+const filaCacheAgenda = (a, huella) => ({
+  id: a.id, huella, orden: a.updatedAt.getTime(), serviceId: a.serviceId, serviceName: a.serviceName,
+  status: a.status, programa: a.programa || 'MEDICA', json: serializeAgenda(a),
+});
+
+async function actualizarCacheAgendas(huellas, sello) {
+  const previas = new Map((cacheAgendas?.filas || []).map((f) => [f.id, f]));
+  const cambiadas = [...huellas.keys()].filter((id) => previas.get(id)?.huella !== huellas.get(id));
+  if (cambiadas.length) console.log(`Agendas: bajando ${cambiadas.length} de ${huellas.size} (cambiadas o nuevas)...`);
+  const t0 = Date.now();
+  const armar = (completa) => {
+    const filas = [...previas.values()].filter((f) => huellas.has(f.id)).sort((a, b) => b.orden - a.orden);
+    // La lista completa ya comprimida (la que piden todos los perfiles salvo jefe de servicio).
+    return {
+      sello: completa ? sello : null, completa, generada: completa ? Date.now() : cacheAgendas?.generada ?? null,
+      filas, todoGzip: zlib.gzipSync(JSON.stringify(filas.map((f) => f.json))),
+    };
+  };
+  try {
+    for (let i = 0; i < cambiadas.length; i += AGENDAS_POR_CONSULTA) {
+      const lote = cambiadas.slice(i, i + AGENDAS_POR_CONSULTA);
+      const recs = await conReintentos(() => prisma.agenda.findMany({
+        where: { id: { in: lote } },
+        include: { professionals: true, blocks: true, historyEntries: true },
+      }));
+      for (const a of recs) previas.set(a.id, filaCacheAgenda(a, huellas.get(a.id)));
+      console.log(`Agendas: ${Math.min(i + lote.length, cambiadas.length)}/${cambiadas.length}`);
+      // Primera descarga: el avance se guarda en disco cada tanto por si se cierra el servidor.
+      if (!cacheAgendas?.completa && (i / AGENDAS_POR_CONSULTA) % 10 === 9) guardarCacheAgendasDisco(armar(false));
+    }
+  } catch (err) {
+    // Se guarda el avance: el próximo intento sigue desde aquí en vez de partir de cero.
+    // (Si ya había una caché completa, aunque desactualizada, esa se conserva para seguir mostrándola.)
+    if (!cacheAgendas?.completa) {
+      cacheAgendas = armar(false);
+      guardarCacheAgendasDisco(cacheAgendas);
+    }
+    throw err;
+  }
+  if (cambiadas.length) console.log(`Agendas: listas en ${Math.round((Date.now() - t0) / 1000)} s.`);
+  cacheAgendas = armar(true);
+  guardarCacheAgendasDisco(cacheAgendas);
+  return cacheAgendas;
+}
+
+// Modo extracción: vuelve a bajar solo las agendas modificadas desde esta aplicación.
+async function refrescarAgendasSucias() {
+  const ids = [...agendasSucias];
+  agendasSucias.clear();
+  const porId = new Map(cacheAgendas.filas.map((f) => [String(f.json.id), f]));
+  try {
+    for (const externalId of ids) {
+      const a = await conReintentos(() => prisma.agenda.findUnique({
+        where: { externalId },
+        include: { professionals: true, blocks: true, historyEntries: true },
+      }), 3);
+      if (a) porId.set(externalId, filaCacheAgenda(a, null)); // huella null: la próxima actualización la revisa igual
+      else porId.delete(externalId);
+    }
+  } catch (err) {
+    ids.forEach((id) => agendasSucias.add(id));
+    console.warn('No se pudieron bajar las agendas modificadas:', err.message.split('\n').pop());
+  }
+  const filas = [...porId.values()].sort((a, b) => b.orden - a.orden);
+  cacheAgendas = { ...cacheAgendas, sello: null, filas, todoGzip: zlib.gzipSync(JSON.stringify(filas.map((f) => f.json))) };
+  guardarCacheAgendasDisco(cacheAgendas);
+  return cacheAgendas;
+}
+
+// Devuelve { sello, filas, todoGzip }. forzar: en modo extracción, revisa la base igual.
+async function agendasEnCache({ forzar = false } = {}) {
+  if (!cacheAgendas) cacheAgendas = leerCacheAgendasDisco();
+  if (MODO_EXTRACCION && !forzar && cacheAgendas?.completa && !cargaAgendasEnCurso) {
+    if (revisarTodasLasAgendas) {
+      revisarTodasLasAgendas = false;
+      agendasSucias.clear();
+      // Sigue abajo: revisión incremental (solo baja lo que cambió).
+    } else {
+      return agendasSucias.size ? refrescarAgendasSucias() : cacheAgendas;
+    }
+  }
+  // Si ya hay una carga en curso (varios usuarios entrando a la vez), todos esperan la misma.
+  if (!cargaAgendasEnCurso) {
+    let huellas;
+    try {
+      huellas = await conReintentos(huellasAgendas, 3);
+    } catch (err) {
+      // Sin conexión con la base: si hay una caché completa (aunque vieja) se muestra esa.
+      if (!cacheAgendas?.completa) setTimeout(() => agendasEnCache().catch(() => {}), 30000);
+      if (cacheAgendas?.completa) return cacheAgendas;
+      throw err;
+    }
+    const sello = [...huellas].map(([id, h]) => `${id}:${h}`).sort().join(';');
+    if (cacheAgendas?.completa && cacheAgendas.sello === sello) return cacheAgendas;
+    if (!cargaAgendasEnCurso) {
+      cargaAgendasEnCurso = actualizarCacheAgendas(huellas, sello).finally(() => { cargaAgendasEnCurso = null; });
+      cargaAgendasEnCurso.catch((err) => {
+        console.warn('No se pudieron actualizar las agendas (se reintenta en 30 s):', err.message.split('\n').pop());
+        // Sigue avanzando sola aunque nadie esté mirando, hasta completar.
+        setTimeout(() => agendasEnCache().catch(() => {}), 30000);
+      });
+    }
+  }
+  if (!cacheAgendas?.completa) return cargaAgendasEnCurso;
+  const previa = cacheAgendas;
+  return Promise.race([
+    cargaAgendasEnCurso.catch(() => previa),
+    new Promise((r) => setTimeout(() => r(previa), ESPERA_MAX_ACTUALIZACION_MS)),
+  ]);
+}
+
+// Estado de la extracción local y actualización a pedido (revisa la base y baja solo lo que cambió).
+const estadoExtraccion = () => ({
+  modo: MODO_EXTRACCION,
+  completa: !!cacheAgendas?.completa,
+  generada: cacheAgendas?.generada ? new Date(cacheAgendas.generada).toISOString() : null,
+  agendas: cacheAgendas?.filas?.length ?? 0,
+  actualizando: !!cargaAgendasEnCurso,
+});
+app.get('/api/extraccion', (req, res) => {
+  if (!requireAuth(req, res)) return;
+  res.json(estadoExtraccion());
+});
+app.post('/api/extraccion/actualizar', (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  agendasEnCache({ forzar: true }).catch((err) => console.warn('Actualización de la extracción:', err.message.split('\n').pop()));
+  res.status(202).json(estadoExtraccion());
+});
+
 app.get('/api/agendas', async (req, res) => {
   if (!requireAuth(req, res)) return;
-
-  const agendas = await prisma.agenda.findMany({
-    where: buildAgendaWhereForUser(req.authUser, req.query),
-    include: {
-      professionals: true,
-      blocks: true,
-      historyEntries: true,
-    },
-    orderBy: { updatedAt: 'desc' },
-  });
-
-  res.json(agendas.map(serializeAgenda));
+  // Mismo filtro que buildAgendaWhereForUser, aplicado sobre la caché.
+  const where = buildAgendaWhereForUser(req.authUser, req.query);
+  const cache = await agendasEnCache();
+  if (!where.serviceName && !where.status && !where.serviceId) {
+    // Lista completa: se envía la versión ya comprimida (sin volver a comprimir en cada carga).
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+      return res.send(cache.todoGzip);
+    }
+    return res.json(cache.filas.map((f) => f.json));
+  }
+  res.json(cache.filas
+    .filter((f) => (!where.serviceName || f.serviceName === where.serviceName)
+      && (!where.status || f.status === where.status)
+      && (!where.serviceId || where.serviceId.in.includes(f.serviceId))
+      && (!where.programa || f.programa === where.programa))
+    .map((f) => f.json));
 });
 
 app.get('/api/agendas/:externalId', async (req, res) => {
@@ -1438,20 +1802,105 @@ app.get('/api/agendas/:externalId', async (req, res) => {
   res.json(serializeAgenda(agenda));
 });
 
+// Copia de la agenda para trabajar sin conexión: HTML autónomo con el editor, la agenda y el catálogo.
+app.get('/api/agendas/:externalId/offline', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  if (!canViewAgenda(req.authUser, agenda)) {
+    res.status(403).json({ error: 'No autorizado para ver esta agenda.' });
+    return;
+  }
+  const { html, nombre } = await construirHtmlOffline(prisma, agenda);
+  res.set({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Disposition': `attachment; filename="agenda-sin-conexion.html"; filename*=UTF-8''${encodeURIComponent(nombre)}`,
+  });
+  res.send(html);
+});
+
+// Carga el trabajo hecho sin conexión: reemplaza profesionales y bloques de la agenda. Si la agenda
+// cambió en la plataforma después de descargar la copia, se pide confirmar (forzar) para no pisar
+// esos cambios sin aviso.
+app.post('/api/agendas/:externalId/offline', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  if (!canEditAgenda(req.authUser, agenda)) {
+    res.status(403).json({ error: 'La agenda no se puede editar en su estado actual o con tu perfil.' });
+    return;
+  }
+  let trabajo;
+  let archivo;
+  try {
+    // Lo normal es recibir la misma página HTML que el equipo guardó; también se acepta el .json.
+    archivo = typeof req.body?.html === 'string' ? trabajoDesdeHtml(req.body.html) : req.body?.archivo;
+    trabajo = normalizarTrabajoOffline(archivo, agenda.externalId);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+    return;
+  }
+  const base = archivo.base || {};
+  const cambioDespues = String(base.lastUpdated ?? '') !== String(agenda.lastUpdated);
+  if (cambioDespues && !req.body?.forzar) {
+    res.status(409).json({
+      error: 'La agenda cambió en la plataforma después de descargar la copia sin conexión.',
+      conflicto: true,
+      descargada: base.generadoTexto || null,
+      versionCopia: base.version ?? null,
+      versionActual: agenda.version,
+    });
+    return;
+  }
+
+  const actual = serializeAgenda(agenda);
+  const resumen = `${trabajo.profesionales.length} profesionales y ${trabajo.bloquesProf.length} bloques (antes ${actual.profesionales.length} y ${actual.bloquesProf.length})`;
+  await prisma.$transaction(async (tx) => {
+    await reemplazarProfesionalesYBloques(tx, agenda.id, trabajo);
+    await recomputeAgendaDerivedData(tx, agenda.id);
+    await createHistory(tx, agenda.id, req.authUser, 'Cargado trabajo sin conexión', {
+      eventType: 'agenda',
+      comment: `${resumen}. Copia descargada el ${base.generadoTexto || 'fecha desconocida'}${archivo.exportado ? `; guardada por el equipo el ${archivo.exportado}` : ''}${cambioDespues ? '; reemplazó cambios hechos después en la plataforma' : ''}`,
+    });
+    await createAudit(tx, agenda.id, req.authUser, 'offline_import', 'agenda', agenda.externalId, {
+      base, exportado: archivo.exportado, cambios: archivo.cambios, forzado: cambioDespues,
+    });
+  }, { timeout: 60000, maxWait: 20000 });
+
+  const hydrated = await findAgendaRecord(prisma, agenda.externalId);
+  res.json(serializeAgenda(hydrated));
+});
+
 app.post('/api/agendas', async (req, res) => {
-  if (!requireRoles(req, res, ['jefe_servicio', 'admin'])) return;
+  if (!requireRoles(req, res, ['jefe_servicio', 'admin', 'referente_programacion'])) return;
 
   const payload = normalizeAgendaPayload(req.body);
+  // Referente/admin: proceso o unidad que aún no tiene planificación → se crea el servicio.
+  const nuevo = req.authUser.role !== 'jefe_servicio' && req.body?.servicioNuevo && typeof req.body.servicioNuevo === 'object'
+    ? {
+        nombre: String(req.body.servicioNuevo.nombre || '').trim().slice(0, 120),
+        especialidad: String(req.body.servicioNuevo.especialidad || '').trim() || 'No Aplica',
+      }
+    : null;
+  if (nuevo) {
+    if (!nuevo.nombre) return res.status(400).json({ error: 'Indica el nombre del proceso o unidad.' });
+    const existe = await prisma.service.findFirst({ where: { name: { equals: nuevo.nombre, mode: 'insensitive' } } });
+    if (existe) return res.status(400).json({ error: `Ya existe el servicio "${existe.name}": elígelo de la lista.` });
+  }
   // Un jefe_servicio con varios servicios (groupName) elige a cual pertenece la agenda nueva
   // vía el nombre en el payload; si no lo manda o no es uno de los suyos, cae a su servicio
   // principal (el que tiene asignado directamente en su cuenta).
-  const service = req.authUser.role === 'jefe_servicio'
-    ? (payload.servicio && req.authUser.serviceNames?.includes(payload.servicio)
+  // El servicio nuevo se crea DENTRO de la transacción de la agenda (más abajo): si la agenda falla,
+  // no queda un servicio huérfano que después bloquee el nombre.
+  const service = nuevo
+    ? { name: nuevo.nombre, specialtyCatalog: nuevo.especialidad, crear: true }
+    : req.authUser.role === 'jefe_servicio'
+      ? (payload.servicio && req.authUser.serviceNames?.includes(payload.servicio)
+          ? await prisma.service.findUnique({ where: { name: payload.servicio } })
+          : req.authUser.service)
+      : payload.servicio
         ? await prisma.service.findUnique({ where: { name: payload.servicio } })
-        : req.authUser.service)
-    : payload.servicio
-      ? await prisma.service.findUnique({ where: { name: payload.servicio } })
-      : null;
+        : null;
 
   if (!service) {
     res.status(400).json({ error: 'Servicio invalido para crear agenda.' });
@@ -1469,12 +1918,25 @@ app.post('/api/agendas', async (req, res) => {
   // agenda con cientos de bloques ("comenzar desde la última versión") puede tardar más que el
   // timeout por defecto de una transacción interactiva de Prisma (5s) — con la latencia de Neon
   // eso basta para que la transacción expire (P2028) y la creación parezca "no hacer nada".
+  // El id lo propone el navegador (un contador que parte en 101 en cada carga de la página), así
+  // que puede chocar con una agenda existente: en ese caso se asigna uno nuevo y único.
+  let externalId = payload.id != null && String(payload.id).trim() ? String(payload.id) : null;
+  if (!externalId || await prisma.agenda.findUnique({ where: { externalId }, select: { id: true } })) {
+    externalId = `agenda-${randomUUID().slice(0, 12)}`;
+  }
+
   const created = await prisma.$transaction(async (tx) => {
+    if (service.crear) {
+      await tx.service.create({ data: { name: service.name, specialtyCatalog: service.specialtyCatalog, chiefName: payload.jefe || null } });
+    }
     const record = await writeAgendaGraph(
       tx,
       {
         ...payload,
+        id: externalId,
         servicio: service.name,
+        // El jefe con jefatura de una sola programación solo crea agendas de esa programación.
+        programa: (req.authUser.role === 'jefe_servicio' && req.authUser.programa) || normalizarPrograma(payload.programa) || 'MEDICA',
         jefe: req.authUser.role === 'jefe_servicio' ? req.authUser.name : payload.jefe,
         vigenciaDesde: payload.vigenciaDesde,
         vigenciaHasta: payload.vigenciaHasta,
@@ -1566,7 +2028,7 @@ app.patch('/api/agendas/:externalId/fields', async (req, res) => {
 });
 
 app.post('/api/agendas/:externalId/actions/confirm-draft', async (req, res) => {
-  if (!requireRoles(req, res, ['jefe_servicio', 'admin'])) return;
+  if (!requireRoles(req, res, ['jefe_servicio', 'admin', 'referente_programacion'])) return;
 
   const existing = await loadAgendaOr404(req.params.externalId, res);
   if (!existing) return;
@@ -1603,18 +2065,19 @@ app.post('/api/agendas/:externalId/actions/transition', async (req, res) => {
     res.status(400).json({ error: 'Transicion no soportada.' });
     return;
   }
-  if (!definition.roles.includes(req.authUser.role)) {
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  // El referente envía a revisión las agendas que él mismo arma (sin jefe de servicio a cargo).
+  const referenteEnvia = targetStatus === 'enviada' && req.authUser.role === 'referente_programacion' && agendaDelReferente(agenda);
+  if (!definition.roles.includes(req.authUser.role) && !referenteEnvia) {
     res.status(403).json({ error: 'Rol no autorizado para esta transicion.' });
     return;
   }
-
-  const agenda = await loadAgendaOr404(req.params.externalId, res);
-  if (!agenda) return;
   if (!definition.from.includes(agenda.status)) {
     res.status(400).json({ error: `No se puede pasar de ${agenda.status} a ${targetStatus}.` });
     return;
   }
-  if (req.authUser.role === 'jefe_servicio' && !req.authUser.serviceIds?.includes(agenda.serviceId)) {
+  if (req.authUser.role === 'jefe_servicio' && !esJefeDeLaAgenda(req.authUser, agenda)) {
     res.status(403).json({ error: 'No autorizado para esta agenda.' });
     return;
   }
@@ -1705,7 +2168,7 @@ app.post('/api/agendas/:externalId/actions/extend-vigencia', async (req, res) =>
     res.status(400).json({ error: 'Solo se puede extender la vigencia de una agenda aprobada.' });
     return;
   }
-  if (req.authUser.role === 'jefe_servicio' && !req.authUser.serviceIds?.includes(agenda.serviceId)) {
+  if (req.authUser.role === 'jefe_servicio' && !esJefeDeLaAgenda(req.authUser, agenda)) {
     res.status(403).json({ error: 'No autorizado para esta agenda.' });
     return;
   }
@@ -1757,7 +2220,7 @@ app.post('/api/agendas/sync', async (req, res) => {
     const existingMap = new Map(existing.map((agenda) => [agenda.externalId, agenda.id]));
 
     for (const agenda of agendas) {
-      if (req.authUser.role === 'jefe_servicio' && !req.authUser.serviceNames?.includes(agenda.servicio)) {
+      if (req.authUser.role === 'jefe_servicio' && (!req.authUser.serviceNames?.includes(agenda.servicio) || !programaDelJefe(req.authUser, agenda))) {
         continue;
       }
       await writeAgendaGraph(tx, agenda, existingMap.get(String(agenda.id)) ?? null);
@@ -1928,11 +2391,13 @@ app.post('/api/agendas/import-excel/apply', agendaImportUpload.single('file'), a
 });
 
 app.delete('/api/agendas/:externalId', async (req, res) => {
-  if (!requireRoles(req, res, ['jefe_servicio', 'admin'])) return;
+  if (!requireRoles(req, res, ['jefe_servicio', 'admin', 'referente_programacion'])) return;
 
   const agenda = await loadAgendaOr404(req.params.externalId, res);
   if (!agenda) return;
-  if (!canEditAgenda(req.authUser, agenda)) {
+  // El referente solo puede descartar una agenda que está creando (aún sin confirmar).
+  const referenteDescarta = req.authUser.role === 'referente_programacion' && agenda.pendingConfirm && agendaDelReferente(agenda);
+  if (req.authUser.role === 'referente_programacion' ? !referenteDescarta : !canEditAgenda(req.authUser, agenda)) {
     res.status(403).json({ error: 'No autorizado para eliminar esta agenda.' });
     return;
   }
@@ -1962,6 +2427,12 @@ app.get('/api/agendas/:externalId/professionals', async (req, res) => {
       }))
   );
 });
+
+// Contrato de Dotación ("DISPOSITIVO|CORRELATIVO|LEY"). '' o null = sin contrato fijo; undefined = no tocar.
+function parseContratoInput(value) {
+  if (value === undefined) return undefined;
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
+}
 
 // '' o null en el body = volver a la especialidad del servicio; undefined = no tocar.
 function parseEspecialidadInput(value) {
@@ -1999,6 +2470,7 @@ app.post('/api/agendas/:externalId/professionals', async (req, res) => {
         isShiftOnly: Boolean(req.body?.esSoloTurno ?? false),
         rut: normalizeRut(req.body?.rut) || null,
         specialtyCatalog: parseEspecialidadInput(req.body?.especialidad) ?? null,
+        hrContrato: parseContratoInput(req.body?.contrato) ?? null,
         sortOrder: currentCount,
       },
     });
@@ -2016,6 +2488,7 @@ app.post('/api/agendas/:externalId/professionals', async (req, res) => {
     esSoloTurno: created.isShiftOnly,
     rut: created.rut,
     especialidad: created.specialtyCatalog ?? null,
+    contrato: created.hrContrato ?? null,
   });
 });
 
@@ -2044,6 +2517,7 @@ app.put('/api/agendas/:externalId/professionals/:professionalId', async (req, re
         specialtyCatalog: parseEspecialidadInput(req.body?.especialidad) !== undefined
           ? parseEspecialidadInput(req.body.especialidad)
           : professional.specialtyCatalog,
+        hrContrato: parseContratoInput(req.body?.contrato) !== undefined ? parseContratoInput(req.body.contrato) : professional.hrContrato,
       },
     });
     await createAudit(tx, agenda.id, req.authUser, 'update', 'professional', professional.externalId || professional.id, req.body);
@@ -2060,6 +2534,7 @@ app.put('/api/agendas/:externalId/professionals/:professionalId', async (req, re
     esSoloTurno: updated.isShiftOnly,
     rut: updated.rut,
     especialidad: updated.specialtyCatalog ?? null,
+    contrato: updated.hrContrato ?? null,
   });
 });
 
@@ -2107,6 +2582,7 @@ app.get('/api/agendas/:externalId/blocks', async (req, res) => {
       fuenteRendimiento: block.performanceSource,
       box: block.box,
       observaciones: block.observations,
+      ley: block.ley ?? null,
     }))
   );
 });
@@ -2158,6 +2634,7 @@ app.post('/api/agendas/:externalId/blocks', async (req, res) => {
         box: req.body?.box ?? null,
         observations: req.body?.observaciones ?? null,
         isShift: Boolean(req.body?.esTurno ?? false),
+        ley: normalizarLeyBloque(req.body?.ley),
       },
     });
     await recomputeAgendaDerivedData(tx, agenda.id);
@@ -2187,6 +2664,7 @@ app.post('/api/agendas/:externalId/blocks', async (req, res) => {
     fuenteRendimiento: block.performanceSource,
     box: block.box,
     observaciones: block.observations,
+    ley: block.ley ?? null,
   });
 });
 
@@ -2247,6 +2725,7 @@ app.put('/api/agendas/:externalId/blocks/:blockId', async (req, res) => {
         isShift: req.body?.esTurno !== undefined
           ? Boolean(req.body.esTurno)
           : (req.body?.actividad !== undefined && catalogActivity ? false : block.isShift),
+        ley: req.body?.ley !== undefined ? normalizarLeyBloque(req.body.ley) : block.ley,
       },
     });
     await recomputeAgendaDerivedData(tx, agenda.id);
@@ -2275,6 +2754,7 @@ app.put('/api/agendas/:externalId/blocks/:blockId', async (req, res) => {
     fuenteRendimiento: updated.performanceSource,
     box: updated.box,
     observaciones: updated.observations,
+    ley: updated.ley ?? null,
   });
 });
 
@@ -2302,7 +2782,7 @@ app.get('/api/profesionales', async (req, res) => {
   if (!requireAuth(req, res)) return;
   const periodo = await resolvePeriodo(req);
   const where = req.authUser.role === 'jefe_servicio'
-    ? { agenda: { planningPeriod: periodo, serviceId: { in: req.authUser.serviceIds?.length ? req.authUser.serviceIds : ['__no_service__'] } } }
+    ? { agenda: { planningPeriod: periodo, serviceId: { in: req.authUser.serviceIds?.length ? req.authUser.serviceIds : ['__no_service__'] }, ...(req.authUser.programa ? { programa: req.authUser.programa } : {}) } }
     : { agenda: { planningPeriod: periodo } };
 
   const professionals = await prisma.agendaProfessional.findMany({
@@ -2331,6 +2811,7 @@ app.get('/api/profesionales', async (req, res) => {
   );
 });
 
+const actividadesCatalogoMemo = new Map();
 app.get('/api/catalog/activities', async (req, res) => {
   if (!requireAuth(req, res)) return;
 
@@ -2360,16 +2841,21 @@ app.get('/api/catalog/activities', async (req, res) => {
       ? { in: ['No Aplica'] }
       : undefined;
 
-  const rows = await prisma.catalogActivity.findMany({
-    where: {
-      profession,
-      ...(specialtyFilter ? { specialty: specialtyFilter } : {}),
-      ...(process ? { process } : {}),
-      ...(clinicalOnly ? { isClinical: true } : {}),
-      ...(performanceOnly ? { hasPerformance: true } : {}),
-    },
-    orderBy: [{ process: 'asc' }, { specialty: 'asc' }, { activity: 'asc' }],
-  });
+  // El catálogo no cambia mientras corre el servidor: cada consulta se recuerda en memoria.
+  const claveMemo = JSON.stringify([profession, specialtyFilter, process, clinicalOnly, performanceOnly]);
+  if (!actividadesCatalogoMemo.has(claveMemo)) {
+    actividadesCatalogoMemo.set(claveMemo, prisma.catalogActivity.findMany({
+      where: {
+        profession,
+        ...(specialtyFilter ? { specialty: specialtyFilter } : {}),
+        ...(process ? { process } : {}),
+        ...(clinicalOnly ? { isClinical: true } : {}),
+        ...(performanceOnly ? { hasPerformance: true } : {}),
+      },
+      orderBy: [{ process: 'asc' }, { specialty: 'asc' }, { activity: 'asc' }],
+    }).catch((err) => { actividadesCatalogoMemo.delete(claveMemo); throw err; }));
+  }
+  const rows = await actividadesCatalogoMemo.get(claveMemo);
 
   res.json({
     profession,
@@ -2404,16 +2890,36 @@ app.get('/api/catalog/processes', async (req, res) => {
   res.json(rows.map((row) => row.process));
 });
 
+// Pares profesión/especialidad del catálogo, en memoria (y en disco en modo extracción). El
+// catálogo solo cambia con scripts de carga. Antes, `distinct` de Prisma bajaba todas las filas del
+// catálogo y las deduplicaba en Node: en la red del hospital tardaba minutos.
+const CACHE_CATALOGO_ARCHIVO = path.resolve(__dirname, '../.cache/catalogo_pares.json');
+let paresCatalogoCache = null;
+let paresCatalogoEnCurso = null;
+async function paresCatalogo() {
+  if (paresCatalogoCache) return paresCatalogoCache;
+  if (MODO_EXTRACCION) {
+    try {
+      paresCatalogoCache = JSON.parse(fs.readFileSync(CACHE_CATALOGO_ARCHIVO, 'utf8'));
+      return paresCatalogoCache;
+    } catch { /* se baja de la base */ }
+  }
+  paresCatalogoEnCurso ||= (async () => {
+    const rows = await conReintentos(() => prisma.$queryRaw`select distinct profession, specialty from "CatalogActivity"`, 3);
+    paresCatalogoCache = rows.map((r) => ({ profession: r.profession, specialty: r.specialty }));
+    try {
+      fs.mkdirSync(path.dirname(CACHE_CATALOGO_ARCHIVO), { recursive: true });
+      fs.writeFileSync(CACHE_CATALOGO_ARCHIVO, JSON.stringify(paresCatalogoCache));
+    } catch { /* solo es caché */ }
+    return paresCatalogoCache;
+  })().finally(() => { paresCatalogoEnCurso = null; });
+  return paresCatalogoEnCurso;
+}
+const ordenarEs = (lista) => [...new Set(lista)].filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
+
 app.get('/api/catalog/professions', async (req, res) => {
   if (!requireAuth(req, res)) return;
-
-  const rows = await prisma.catalogActivity.findMany({
-    distinct: ['profession'],
-    select: { profession: true },
-    orderBy: { profession: 'asc' },
-  });
-
-  res.json(rows.map((row) => row.profession));
+  res.json(ordenarEs((await paresCatalogo()).map((p) => p.profession)));
 });
 
 // Especialidades reales disponibles en el catálogo para una profesión — se usa para poblar el
@@ -2423,20 +2929,10 @@ app.get('/api/catalog/professions', async (req, res) => {
 app.get('/api/catalog/specialties', async (req, res) => {
   if (!requireAuth(req, res)) return;
 
+  // Sin profesión: todas las especialidades del catálogo (ej. al crear un proceso o unidad nueva).
   const profession = typeof req.query.profession === 'string' ? req.query.profession.trim() : '';
-  if (!profession) {
-    res.status(400).json({ error: 'profession es obligatorio.' });
-    return;
-  }
-
-  const rows = await prisma.catalogActivity.findMany({
-    where: { profession },
-    distinct: ['specialty'],
-    select: { specialty: true },
-    orderBy: { specialty: 'asc' },
-  });
-
-  res.json(rows.map((row) => row.specialty));
+  const pares = (await paresCatalogo()).filter((p) => !profession || p.profession === profession);
+  res.json(ordenarEs(pares.map((p) => p.specialty)));
 });
 
 app.get('/api/catalog/reference-performance', async (req, res) => {
@@ -3015,12 +3511,27 @@ if (fs.existsSync(distDir)) {
   });
 }
 
+// Errores no manejados de cualquier ruta (ver el envoltorio de rutas al inicio).
+app.use((err, req, res, _next) => {
+  const conexion = esErrorDeConexion(err);
+  console.error(`Error en ${req.method} ${req.path}:`, conexion ? 'sin conexión con la base de datos' : err);
+  if (res.headersSent) return;
+  res.status(conexion ? 503 : 500).json({
+    error: conexion
+      ? 'No hay conexión con la base de datos en este momento. Intenta de nuevo en unos segundos.'
+      : 'Error interno del servidor.',
+  });
+});
+
 app.listen(port, host, () => {
   console.log(`API listening on http://${host}:${port}`);
-  // Precarga la Dotación en memoria para que la primera apertura de RRHH no espere esa descarga.
+  // Precarga la Dotación y las agendas en memoria para que la primera apertura no espere esas
+  // descargas.
   cargasDotacion()
     .then(({ stamp }) => contratosProfesionales(stamp))
     .catch((err) => console.warn('No se pudo precargar la Dotación:', err.message));
+  agendasEnCache().catch((err) => console.warn('No se pudieron precargar las agendas:', err.message));
+  paresCatalogo().catch((err) => console.warn('No se pudo precargar el catálogo:', err.message));
 });
 
 // Revisa vencimientos de vigencia al iniciar y luego cada 6 horas — suficiente para un

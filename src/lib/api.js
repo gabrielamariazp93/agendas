@@ -24,7 +24,9 @@ async function request(path, options = {}) {
 
   if (!response.ok) {
     const message = await response.text();
-    throw new Error(message || `Request failed: ${response.status}`);
+    const error = new Error(message || `Request failed: ${response.status}`);
+    error.status = response.status; // 401 = sin sesión; 502/503/504 = servidor o base sin conexión
+    throw error;
   }
 
   if (response.status === 204) {
@@ -32,6 +34,31 @@ async function request(path, options = {}) {
   }
 
   return response.json();
+}
+
+// Copia HTML de la agenda para trabajar sin conexión (se descarga como archivo).
+export async function descargarAgendaOffline(externalId) {
+  const token = getAuthToken();
+  const response = await fetch(`${API_BASE}/agendas/${encodeURIComponent(externalId)}/offline`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) {
+    const error = new Error((await response.text()) || `Request failed: ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const m = /filename\*=UTF-8''([^;]+)/.exec(disposition);
+  return { blob: await response.blob(), nombre: m ? decodeURIComponent(m[1]) : 'agenda-sin-conexion.html' };
+}
+
+// Carga el trabajo hecho en la copia sin conexión (reemplaza profesionales y bloques).
+// contenido = { html } (la misma página que guardó el equipo) o { archivo } (.json antiguo).
+export async function cargarTrabajoOffline(externalId, contenido, forzar = false) {
+  return request(`/agendas/${encodeURIComponent(externalId)}/offline`, {
+    method: 'POST',
+    body: JSON.stringify({ ...contenido, forzar }),
+  });
 }
 
 export async function fetchHealth() {
@@ -197,6 +224,13 @@ export async function createUser(payload) {
   });
 }
 
+export async function updateUser(id, payload) {
+  return request(`/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function fetchCatalogActivities(params) {
   return request(`/catalog/activities${buildQuery(params)}`);
 }
@@ -295,8 +329,9 @@ export async function fetchHrSummary(params) {
   return request(`/hr/summary${buildQuery(params)}`);
 }
 
-export async function marcarDirectivo(rut, cargo) {
-  return request(`/hr/directivos/${encodeURIComponent(rut)}`, { method: 'PUT', body: JSON.stringify({ cargo }) });
+// tipo: 'DIRECTIVO' (gestión organizacional) o 'NO_CLINICO' (área no clínica, actividades administrativas).
+export async function marcarDirectivo(rut, cargo, tipo = 'DIRECTIVO') {
+  return request(`/hr/directivos/${encodeURIComponent(rut)}`, { method: 'PUT', body: JSON.stringify({ cargo, tipo }) });
 }
 
 export async function quitarDirectivo(rut) {
