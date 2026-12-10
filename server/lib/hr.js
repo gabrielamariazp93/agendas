@@ -70,6 +70,18 @@ function leyDesdeCelda(valor) {
   return /^\d+[.,]\d+$/.test(t) ? `LEY ${t.replace(',', '.')}` : t.toUpperCase();
 }
 
+// Observaciones de la hoja RRHH: LG = liberado de guardia, PAO = periodo asistencial obligatorio,
+// BECA = becario. Otro texto se guarda tal cual (recortado).
+export function observacionRrhh(valor) {
+  // Sin puntos ni símbolos: "P.A.O." = "PAO".
+  const t = normalizeText(valor).replace(/[^A-Z0-9 ]+/g, '').trim();
+  if (!t) return null;
+  if (/\bLG\b|LIBERAD/.test(t)) return 'LG';
+  if (/\bPAO\b|PERIODO ASISTENCIAL/.test(t)) return 'PAO';
+  if (/\bBECA|BECARI/.test(t)) return 'BECA';
+  return String(valor).trim().slice(0, 60);
+}
+
 // Hoja "RRHH" de la planilla de programación Minsal (una por establecimiento): el encabezado está
 // en la fila que contiene "RUT Programable" y solo trae a los profesionales a programar.
 function parseHojaRrhhProgramacion(workbook, sheetName) {
@@ -92,6 +104,8 @@ function parseHojaRrhhProgramacion(workbook, sheetName) {
     horasContrato: findColumnIndex(header, ['Hrs Semanales contratadas']),
     horasEfectivas: findColumnIndex(header, ['Horas efectivas al centro']),
     turno: findColumnIndex(header, ['Sistema de Turno']),
+    // "Observaciones debe Identificar (Liberado de Guardia (LG)/Periodo Asistencial Obligatorio(PAO)/Becario (BECA))"
+    observacion: findColumnIndex(header, ['Observaciones']),
   };
   const faltan = ['rut', 'nombre', 'ley', 'titulo'].filter((k) => col[k] === -1);
   if (faltan.length) throw new Error(`No se encontraron las columnas: ${faltan.join(', ')} en la hoja "${sheetName}".`);
@@ -128,6 +142,7 @@ function parseHojaRrhhProgramacion(workbook, sheetName) {
       numeroHoras: horasEfectivas ?? horasContrato,
       horasContrato,
       sistemaTurno: col.turno !== -1 && normalizeText(row[col.turno]) === 'SI',
+      observacion: col.observacion !== -1 ? observacionRrhh(row[col.observacion]) : null,
       unidadDescripcion: col.unidad !== -1 ? String(row[col.unidad] ?? '').trim() || null : null,
       cargo: titulo || null,
       funcionDescripcion: col.especialidad !== -1 ? String(row[col.especialidad] ?? '').trim() || null : null,

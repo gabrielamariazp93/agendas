@@ -45,6 +45,7 @@ import {
   fetchHrPersonas,
   marcarDirectivo,
   quitarDirectivo,
+  marcarLiberadoGuardia,
   uploadPabellonPlan,
   fetchPabellonSummary,
   fetchPabellonCapacidad,
@@ -3206,7 +3207,7 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
             <span className="font-semibold text-[#6B5CA5]">Tiene turno:</span>
             <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, turno: true }])))} className="text-[#6B5CA5] font-medium hover:underline">marcar a todos</button>
             <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, turno: false }])))} className="text-slate-500 hover:underline">desmarcar a todos</button>
-            <span className="text-slate-400">· o marca por profesional en la última columna. Con turno, su jornada semanal se ajusta a 22 h en el reporte (promedio de 6 semanas).</span>
+            <span className="text-slate-400">· o marca por profesional en la última columna. Con turno, su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas).</span>
           </div>
           <table className="w-full text-xs">
             <thead className="text-slate-500 bg-slate-50">
@@ -3694,18 +3695,39 @@ const esBloqueDeTurno = (b) => b.esTurno || esLey15076(b);
 
 // Panel "Tiene turno" de un profesional: quien tiene turno programa una agenda semanal más larga
 // (el turno le bloquea un día distinto cada semana); en el ciclo de 6 semanas su jornada promedia
-// 22 h. El reporte ajusta su jornada a 22 h manteniendo la proporción de cada actividad (misma
-// regla que server/lib/rotacion.js: factorAjusteTurno).
-const HORAS_SEMANA_CON_TURNO = 22;
+// las horas de su contrato Ley 19.664 (22, 11, ...). El reporte ajusta su jornada a esas horas
+// manteniendo la proporción de cada actividad (misma regla que server/lib/rotacion.js).
 function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno }) {
   const [guardando, setGuardando] = useState(false);
   const [abierto, setAbierto] = useState(false);
   const tiene = !!profesional.tieneTurno;
+  // Horas del contrato Ley 19.664 vigente en la Dotación (undefined = cargando, 0 = no tiene).
+  const [contrato19664, setContrato19664] = useState(undefined);
+  const [liberado, setLiberado] = useState(false);
+  useEffect(() => {
+    if (!tiene || !profesional.rut) { setContrato19664(0); setLiberado(false); return undefined; }
+    let cancelado = false;
+    setContrato19664(undefined);
+    fetchHrPersonas(String(profesional.rut))
+      .then((d) => {
+        const p = (d.items || []).find((x) => String(x.rut) === String(profesional.rut));
+        const contratos = p?.contratos || [];
+        // Solo con contrato Ley 19.664 y uno de turno a la vez (Ley 15.076, u honorarios con
+        // Sistema de Turno; el servidor ya descarta a los liberados de guardia); objetivo = suma
+        // de sus horas 19.664.
+        const conTurno = contratos.some((c) => c.esTurno);
+        const h = conTurno ? contratos.filter((c) => /19\.?664/.test(c.ley || '')).reduce((sum, c) => sum + (Number(c.horas) || 0), 0) : 0;
+        if (!cancelado) { setContrato19664(h); setLiberado(!!p?.liberadoGuardia); }
+      })
+      .catch(() => { if (!cancelado) setContrato19664(0); });
+    return () => { cancelado = true; };
+  }, [tiene, profesional.rut]);
   if (!tiene && !puedeEditar) return null;
+  const objetivo = contrato19664 || 0;
   const fmt = (h) => (Math.round(h * 10) / 10).toLocaleString('es-CL');
   const jornada = bloques.filter((b) => !esBloqueDeTurno(b) && b.actividad);
   const horas = jornada.reduce((s, b) => s + b.duracionMin / 60, 0);
-  const f = horas > HORAS_SEMANA_CON_TURNO ? HORAS_SEMANA_CON_TURNO / horas : 1;
+  const f = objetivo > 0 && horas > objetivo ? objetivo / horas : 1;
   const cuposDe = (b) => (b.tieneRendimiento ? Math.round((b.rendimiento || 0) * (b.duracionMin / 60)) : 0);
   const cupos = jornada.reduce((s, b) => s + cuposDe(b), 0);
 
@@ -3726,7 +3748,7 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
     return (
       <div className="mb-2.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
         {casilla}
-        <span>— márcalo si hace turno: su jornada semanal se ajusta a {HORAS_SEMANA_CON_TURNO} h en el reporte (promedio de 6 semanas).</span>
+        <span>— márcalo si hace turno: su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas).</span>
       </div>
     );
   }
@@ -3745,9 +3767,17 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         {casilla || <span className="font-semibold text-[#6B5CA5]">Tiene turno</span>}
         <span className="text-slate-600">
-          {f < 1
-            ? <>agenda semanal <b>{fmt(horas)} h</b> → en el reporte <b className="text-[#6B5CA5]">{HORAS_SEMANA_CON_TURNO} h/semana</b> (promedio de 6 semanas){cupos > 0 && <> · cupos {cupos} → <b className="text-[#6B5CA5]">{fmt(cupos * f)}</b>/semana</>}</>
-            : <>agenda semanal de {fmt(horas)} h: no supera {HORAS_SEMANA_CON_TURNO} h, se informa tal cual.</>}
+          {contrato19664 === undefined
+            ? <>buscando su contrato Ley 19.664…</>
+            : !profesional.rut
+              ? <span className="text-[#B6522F]">sin RUT vinculado: no se puede ajustar (asócialo a RRHH con el ícono de la tarjeta).</span>
+              : liberado
+                ? <span className="text-[#B6522F]">está marcado en RRHH como liberado de guardia (su 15.076 es diurno): no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
+              : !objetivo
+                ? <span className="text-[#B6522F]">no tiene a la vez contrato Ley 19.664 y uno de turno (Ley 15.076 u honorarios de turno) en la Dotación: no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
+                : f < 1
+                  ? <>agenda semanal <b>{fmt(horas)} h</b> → en el reporte <b className="text-[#6B5CA5]">{fmt(objetivo)} h/semana</b> (suma de sus contratos Ley 19.664, promedio de 6 semanas){cupos > 0 && <> · cupos {cupos} → <b className="text-[#6B5CA5]">{fmt(cupos * f)}</b>/semana</>}</>
+                  : <>agenda semanal de {fmt(horas)} h: no supera su contrato Ley 19.664 de {fmt(objetivo)} h, se informa tal cual.</>}
         </span>
         {f < 1 && <button onClick={() => setAbierto((v) => !v)} className="text-[#6B5CA5] hover:underline">{abierto ? 'Ocultar detalle' : 'Ver por actividad'}</button>}
       </div>
@@ -8091,6 +8121,23 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       setGuardandoDirectivo('');
     }
   }
+  // Liberado de guardia: conserva su contrato Ley 15.076 pero ya no hace turno (diurno).
+  async function cambiarLiberado(i, liberado) {
+    const texto = liberado
+      ? `¿Marcar a ${i.nombre} como LIBERADO DE GUARDIA?\n\nSu contrato Ley 15.076 se contará como jornada diurna (programable en agenda), no como turno, y no se le aplicará el ajuste por turno.`
+      : `¿Quitar la marca "Liberado de guardia" a ${i.nombre}?\n\nSu contrato Ley 15.076 volverá a contarse como turno.`;
+    if (!window.confirm(texto)) return;
+    setErrorDirectivo('');
+    setGuardandoDirectivo(i.rut);
+    try {
+      await marcarLiberadoGuardia(i.rut, liberado);
+      await onRecargar?.();
+    } catch (err) {
+      setErrorDirectivo(err.message || 'No se pudo guardar la marca de liberado de guardia.');
+    } finally {
+      setGuardandoDirectivo('');
+    }
+  }
   // Filtros distintos del estado: los indicadores de arriba se calculan sobre esto, así reflejan
   // el cargo/unidad/servicio elegido y cada tarjeta sigue sirviendo de filtro rápido de estado.
   const base = useMemo(() => {
@@ -8100,7 +8147,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       (filtroLeyes.length === 0 || filtroLeyes.includes(leyDe(i))) &&
       (filtroUnidades.length === 0 || unidadesDe(i).some((u) => filtroUnidades.includes(u))) &&
       (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(i.directivo ? servicioMarca(tipoMarca(i)) : SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
-      (filtroTurno === 'todos' || (filtroTurno === 'con' ? i.tieneTurno : !i.tieneTurno)) &&
+      (filtroTurno === 'todos' || (filtroTurno === 'liberado' ? i.liberadoGuardia : filtroTurno === 'con' ? i.tieneTurno : !i.tieneTurno)) &&
       (!filtroDispositivo || (i.dispositivos || ['HOSPITAL']).includes(filtroDispositivo)) &&
       (!q || claveActividad(`${i.nombre} ${i.rut} ${i.cargo || ''} ${i.unidad || ''} ${i.directivo?.cargo || ''} ${(i.correlativos || []).join(' ')}`).includes(q))
     );
@@ -8125,7 +8172,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       'Contratos del RUT': i.contratosDelRut || 1,
       Dispositivo: (i.dispositivos || ['HOSPITAL']).map(nombreDispositivo).join(' / '),
       Planta: HR_PLANTA_LABEL[i.planta] || i.planta, Cargo: i.cargo || '', Unidad: i.unidad || '',
-      Turno: i.tieneTurno ? 'Sí' : 'No', Estado: i.directivo ? marca(i).etiqueta : i.sinAgendar ? 'Sin programar' : 'Programado',
+      Turno: i.tieneTurno ? 'Sí' : 'No', 'Liberado de guardia': i.liberadoGuardia ? (i.liberadoDotacion ? 'Sí (LG Dotación)' : 'Sí (marcado)') : 'No', Observaciones: i.observacion || '', Estado: i.directivo ? marca(i).etiqueta : i.sinAgendar ? 'Sin programar' : 'Programado',
       'Marca (horas sin agenda)': i.directivo ? marca(i).etiqueta : '',
       'Cargo / unidad marcado': i.directivo?.cargo || '',
       'Servicio(s) programado(s)': (i.servicios || []).join(', '),
@@ -8306,6 +8353,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
               <option value="todos">Con y sin turno</option>
               <option value="con">Con turno (Ley 15.076)</option>
               <option value="sin">Sin turno</option>
+              <option value="liberado">Liberados de guardia (15.076 diurno)</option>
             </select>
             <select value={filtroDispositivo} onChange={(e) => setFiltroDispositivo(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
               <option value="">Todos los dispositivos</option>
@@ -8392,6 +8440,28 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                 <td className="px-3 py-1.5 text-slate-700">
                   {i.nombre}
                   {i.tieneTurno && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Turno</span>}
+                  {i.observacion === 'PAO' && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#3D6A99] bg-[#EAF1F8] px-1.5 py-0.5 rounded-full" title="Periodo Asistencial Obligatorio (Observaciones de la Dotación)">PAO</span>}
+                  {i.observacion === 'BECA' && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#3D6A99] bg-[#EAF1F8] px-1.5 py-0.5 rounded-full" title="Becario (Observaciones de la Dotación)">Becario</span>}
+                  {i.observacion && !['LG', 'PAO', 'BECA'].includes(i.observacion) && <span className="ml-1.5 inline-block text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-full" title="Observaciones de la Dotación">{i.observacion}</span>}
+                  {i.liberadoGuardia ? (
+                    <span
+                      className="ml-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#2F6C5D] bg-[#EBF5F2] px-1.5 py-0.5 rounded-full"
+                      title={`Liberado de guardia${i.liberadoDotacion ? ' (según Observaciones = LG de la Dotación)' : ' (marcado en RRHH)'}: conserva su contrato Ley 15.076 pero es diurno; esas horas cuentan como jornada, no como turno.`}
+                    >
+                      Liberado de guardia{i.liberadoDotacion ? ' (LG)' : ''}
+                      {!i.liberadoDotacion && guardandoDirectivo !== i.rut && (
+                        <button onClick={() => cambiarLiberado(i, false)} title="Quitar marca de liberado de guardia" className="hover:text-[#B6522F]"><X size={10} /></button>
+                      )}
+                    </span>
+                  ) : i.es15076 && guardandoDirectivo !== i.rut && (
+                    <button
+                      onClick={() => cambiarLiberado(i, true)}
+                      title="Marcar si está liberado de guardia: conserva el contrato Ley 15.076 pero trabaja en horario diurno."
+                      className="ml-1.5 text-[10px] text-slate-400 hover:text-[#2F6C5D] border border-dashed border-slate-300 hover:border-[#2F6C5D] px-1.5 py-0.5 rounded-full"
+                    >
+                      + liberado de guardia
+                    </button>
+                  )}
                   {i.contratosDelRut > 1 && (
                     <span className="ml-1.5 inline-block text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-full" title="Esta persona tiene más de un contrato vigente: cada uno es una fila y lo programado se reparte por correlativo.">
                       {i.contratosDelRut} contratos

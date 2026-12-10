@@ -28,7 +28,7 @@ import {
 import { construirHtmlOffline, normalizarTrabajoOffline, reemplazarProfesionalesYBloques, trabajoDesdeHtml } from './lib/agendaOffline.js';
 import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js';
 import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato } from './lib/resumenMinisterial.js';
-import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno } from './lib/rotacion.js';
+import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, esContratoDeTurno, marcarLiberados } from './lib/rotacion.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
 import { registrarRutasCostos } from './lib/costos.js';
@@ -988,7 +988,10 @@ app.get('/api/hr/personas', async (req, res) => {
   const qRut = q.replace(/[^0-9kK]/g, '');
 
   const { stamp } = await cargasDotacion();
-  const contracts = (await contratosProfesionales(stamp)).filter((c) => !plantaPedida || c.planta === plantaPedida);
+  const contracts = marcarLiberados(
+    (await contratosProfesionales(stamp)).filter((c) => !plantaPedida || c.planta === plantaPedida),
+    await rutsLiberadosGuardia(),
+  );
   const now = new Date();
   const porRut = new Map();
   for (const c of contracts) {
@@ -1007,10 +1010,13 @@ app.get('/api/hr/personas', async (req, res) => {
     if (c.cargo) p.cargos.add(c.cargo);
     if (c.unidadDescripcion) p.unidades.add(c.unidadDescripcion);
     if (!vigente) continue;
-    if (!/15\.?076/.test(c.ley || '')) p.horasContratadas += c.numeroHoras || 0;
+    if (!esTurno15076(c)) p.horasContratadas += c.numeroHoras || 0;
+    if (c.liberadoGuardia) p.liberadoGuardia = true;
     p.contratos.push({
       clave: claveContrato(c), correlativo: c.correlativo || '', ley: c.ley || '', horas: c.numeroHoras || 0,
       unidad: c.unidadDescripcion || '', cargo: c.cargo || '', dispositivo: c.dispositivo || 'HOSPITAL',
+      sistemaTurno: !!c.sistemaTurno, liberadoGuardia: !!c.liberadoGuardia, esTurno: esContratoDeTurno(c),
+      observacion: c.observacion || '',
     });
   }
 
@@ -1022,6 +1028,7 @@ app.get('/api/hr/personas', async (req, res) => {
       cargo: [...p.cargos].join(' / '),
       unidad: [...p.unidades].join(' / '),
       horasContratadas: Math.round(p.horasContratadas * 10) / 10,
+      liberadoGuardia: !!p.liberadoGuardia,
       contratos: p.contratos.sort((a, b) => (Number(a.correlativo) || 0) - (Number(b.correlativo) || 0)),
     }))
     .sort((a, b) => a.nombreFuncionario.localeCompare(b.nombreFuncionario))
@@ -1084,7 +1091,8 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
   // ?dispositivo=HOSPITAL|CESAM_CENTRO|CESAM_CIAS|ODONTOLOGIA: un archivo por dispositivo, cruzado
   // con su propia Dotación (así se envía el formato ministerial). Vacío = todo junto.
   const dispositivo = DISPOSITIVO_IDS.includes(req.query.dispositivo) ? req.query.dispositivo : null;
-  const { buffer } = construirResumenMinisterial({ agendas, contratos: sinContratosRepetidos(contratos), catalogo, directivos, dispositivo });
+  const liberados = await rutsLiberadosGuardia();
+  const { buffer } = construirResumenMinisterial({ agendas, contratos: sinContratosRepetidos(contratos), catalogo, directivos, liberados, dispositivo });
   const sufijo = (dispositivo ? `_${dispositivo}` : '')
     + (pedidos && pedidos.length === 1 ? `_${normalizeText(pedidos[0]).replace(/[^A-Z0-9]+/g, '_')}` : '');
   const nombre = `Resumen_programacion_${periodo}${sufijo}.xlsx`;
@@ -1111,6 +1119,32 @@ app.put('/api/hr/directivos/:rut', async (req, res) => {
 app.delete('/api/hr/directivos/:rut', async (req, res) => {
   if (!requireRoles(req, res, HR_ROLES)) return;
   await prisma.hrDirectivo.deleteMany({ where: { rut: String(req.params.rut || '').trim() } });
+  res.status(204).end();
+});
+
+// Liberados de guardia (por RUT): conservan su contrato Ley 15.076 pero trabajan en horario
+// diurno, así que ese contrato cuenta como jornada programable y no como turno.
+// Son liberados los marcados a mano y los que la Dotación trae con Observaciones = LG.
+const rutsLiberadosGuardia = async () => {
+  const [manuales, deDotacion] = await Promise.all([
+    prisma.hrLiberadoGuardia.findMany({ select: { rut: true } }),
+    prisma.hrContract.findMany({ where: { observacion: 'LG' }, select: { rut: true }, distinct: ['rut'] }),
+  ]);
+  return new Set([...manuales, ...deDotacion].map((r) => r.rut));
+};
+
+app.put('/api/hr/liberados-guardia/:rut', async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  const rut = normalizeRut(req.params.rut);
+  if (!rut) return res.status(400).json({ error: 'Indica el RUT.' });
+  const data = { createdBy: req.authUser.name || null };
+  const row = await prisma.hrLiberadoGuardia.upsert({ where: { rut }, create: { rut, ...data }, update: data });
+  res.json(row);
+});
+
+app.delete('/api/hr/liberados-guardia/:rut', async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  await prisma.hrLiberadoGuardia.deleteMany({ where: { rut: normalizeRut(req.params.rut) } });
   res.status(204).end();
 });
 
@@ -1159,7 +1193,7 @@ async function contratosProfesionales(stamp) {
     select: {
       rut: true, dv: true, nombreFuncionario: true, planta: true, cargo: true, unidadDescripcion: true,
       funcionDescripcion: true, correlativo: true, ley: true, numeroHoras: true,
-      fechaInicioContrato: true, fechaTerminoContrato: true, dispositivo: true, sistemaTurno: true,
+      fechaInicioContrato: true, fechaTerminoContrato: true, dispositivo: true, sistemaTurno: true, observacion: true,
     },
   }));
   cacheContratos = { stamp, rows };
@@ -1244,7 +1278,7 @@ app.get('/api/hr/summary', async (req, res) => {
 
   // Todo en paralelo. Las horas programadas se suman en la base (groupBy) en vez de bajar cada
   // bloque: con ~10 mil bloques eso tardaba ~20 s contra Neon.
-  const [{ cargas, stamp }, directivosRows, professionalsRaw, minutosPorProf] = await Promise.all([
+  const [{ cargas, stamp }, directivosRows, professionalsRaw, minutosPorProf, liberados] = await Promise.all([
     cargasDotacion(),
     prisma.hrDirectivo.findMany(),
     prisma.agendaProfessional.findMany({
@@ -1258,8 +1292,10 @@ app.get('/api/hr/summary', async (req, res) => {
       where: { isShift: false, agenda: { planningPeriod: periodo } },
       _sum: { durationMinutes: true },
     }),
+    rutsLiberadosGuardia(),
   ]);
-  const contracts = (await contratosProfesionales(stamp)).filter((c) => plantas.includes(c.planta));
+  // Liberados de guardia: su contrato 15.076 es jornada diurna (no turno).
+  const contracts = marcarLiberados((await contratosProfesionales(stamp)).filter((c) => plantas.includes(c.planta)), liberados);
   const directivos = new Map(directivosRows.map((d) => [d.rut, d]));
 
   const now = new Date();
@@ -1274,16 +1310,19 @@ app.get('/api/hr/summary', async (req, res) => {
   }
   const numCorr = (c) => { const n = Number(c.correlativo); return Number.isFinite(n) ? n : Infinity; };
   // Ley 15.076 = turno (Art. 15): no es jornada programable en agenda.
-  const esContratoTurno = (c) => /15\.?076/.test(c.ley || '');
+  // Un liberado de guardia conserva el contrato 15.076 pero es diurno: ahí sí es jornada.
+  const esContratoTurno = esTurno15076;
 
   // Todos los profesionales ya cargados (de cualquier servicio) con sus horas de jornada
   // programadas (excluye turno) y en qué agenda(s) aparecen — se cruza en memoria porque el
   // universo de profesionales es chico (unos cientos), no miles.
   const minutos = new Map(); // professionalId -> { jornada, turno }
   const rotacionPorProf = new Map(professionalsRaw.map((p) => [p.id, rotacionDe(p)]));
+  const rutPorProf = new Map(professionalsRaw.map((p) => [p.id, p.rut]));
   for (const g of minutosPorProf) {
     const m = minutos.get(g.professionalId) || { jornada: 0, turno: 0 };
-    if (g.ley === LEY_TURNO) m.turno += g._sum.durationMinutes || 0;
+    // Lo marcado 15.076 por un liberado de guardia es diurno: cuenta como jornada.
+    if (g.ley === LEY_TURNO && !liberados.has(rutPorProf.get(g.professionalId))) m.turno += g._sum.durationMinutes || 0;
     else m.jornada += (g._sum.durationMinutes || 0) * factorRotacion(rotacionPorProf.get(g.professionalId), g.day);
     minutos.set(g.professionalId, m);
   }
@@ -1307,10 +1346,10 @@ app.get('/api/hr/summary', async (req, res) => {
       matches = sinRut.filter((x) => coincideNombre(x.tokens, tokensDot)).map((x) => x.p);
       coincidenciaPorNombre = matches.length > 0;
     }
-    // Con turno: su jornada semanal se ajusta a 22 h (promedio del ciclo de 6 semanas), en
-    // proporción. Quien tiene la rotación detallada configurada ya viene descontado por día.
+    // Con turno: su jornada semanal se ajusta a las horas de su contrato Ley 19.664 (promedio del
+    // ciclo de 6 semanas), en proporción. Con rotación detallada ya viene descontado por día.
     const conAjuste = matches.filter((p) => p.hasTurno && !rotacionDe(p));
-    const fTurno = factorAjusteTurno(conAjuste.reduce((s, p) => s + p.minutosJornada, 0) / 60);
+    const fTurno = factorAjusteTurno(conAjuste.reduce((s, p) => s + p.minutosJornada, 0) / 60, objetivoAjusteTurno(contratosRut));
     if (fTurno < 1) {
       matches = matches.map((p) => (conAjuste.includes(p) ? { ...p, minutosJornada: p.minutosJornada * fTurno, minutos: p.minutosJornada * fTurno + p.minutosTurno } : p));
     }
@@ -1352,7 +1391,7 @@ app.get('/api/hr/summary', async (req, res) => {
     const horasTurno = sinVinculo.reduce((s, p) => s + p.minutosTurno / 60, 0);
     if (horasJornada > 0) repartir(deJornada.length ? deJornada : deTurno, horasJornada);
     if (horasTurno > 0) repartir(deTurno.length ? deTurno : deJornada, horasTurno);
-    const tieneTurnoPersona = contratosRut.some((c) => c.sistemaTurno || esContratoTurno(c));
+    const tieneTurnoPersona = contratosRut.some((c) => !c.liberadoGuardia && (c.sistemaTurno || esContratoTurno(c)));
 
     for (const [n, c] of ordenados.entries()) {
       const turno = esContratoTurno(c);
@@ -1380,7 +1419,12 @@ app.get('/api/hr/summary', async (req, res) => {
         unidades: c.unidadDescripcion ? [c.unidadDescripcion] : [],
         planta: c.planta,
         dispositivos: [c.dispositivo || 'HOSPITAL'],
-        tieneTurno: turno || !!c.sistemaTurno || tieneTurnoPersona,
+        tieneTurno: turno || (!c.liberadoGuardia && !!c.sistemaTurno) || tieneTurnoPersona,
+        liberadoGuardia: !!c.liberadoGuardia,
+        // LG que viene de la Dotación (no se puede quitar desde aquí; se corrige en el archivo).
+        liberadoDotacion: contratosRut.some((x) => x.observacion === 'LG'),
+        observacion: c.observacion || '',
+        es15076: /15\.?076/.test(c.ley || ''),
         contratoTurno: turno,
         horasTurno: turno ? r1(c.numeroHoras || 0) : 0,
         horasContratadas: r1(horasContratadas),

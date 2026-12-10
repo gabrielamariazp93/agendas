@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { factorRotacion, rotacionDe, factorAjusteTurno } from './rotacion.js';
+import { factorRotacion, rotacionDe, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, marcarLiberados } from './rotacion.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as XLSX from 'xlsx';
@@ -192,11 +192,12 @@ const r2 = (v) => Math.round(v * 100) / 100;
  * @param catalogo  CatalogActivity[] — para TIPO / requiere rendimiento de bloques sin vínculo
  * @param fechaCorte fecha contra la que se evalúa la vigencia de los contratos
  */
-export function construirResumenMinisterial({ agendas, contratos: contratosTodos, catalogo, directivos = [], dispositivo = null, fechaCorte = new Date() }) {
+export function construirResumenMinisterial({ agendas, contratos: contratosTodos, catalogo, directivos = [], liberados = new Set(), dispositivo = null, fechaCorte = new Date() }) {
   const codigos = cargarCodigos();
   const marcadosIncluidos = [];
   // Con dispositivo: solo sus filas de agenda, cruzadas solo con su propio archivo de Dotación.
-  const contratos = dispositivo ? contratosTodos.filter((c) => (c.dispositivo || 'HOSPITAL') === dispositivo) : contratosTodos;
+  // Liberados de guardia: su contrato 15.076 cuenta como jornada diurna, no como turno.
+  const contratos = marcarLiberados(dispositivo ? contratosTodos.filter((c) => (c.dispositivo || 'HOSPITAL') === dispositivo) : contratosTodos, liberados);
   const vigente = (c) => (!c.fechaInicioContrato || c.fechaInicioContrato <= fechaCorte)
     && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= fechaCorte);
   // Lineamiento: se programa a todos los profesionales y solo a ellos. Técnicos, administrativos,
@@ -225,20 +226,22 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
   const excluidosNoProfesionales = new Set();
   const catalogoPorClave = new Map(catalogo.map((c) => [`${c.process}|${c.profession}|${c.specialty}|${normalizeText(c.activity)}`, c]));
 
-  // Con "Tiene turno": la jornada semanal de la persona (todas sus agendas) se ajusta a 22 h,
-  // el promedio del ciclo de 6 semanas, manteniendo la proporción de cada actividad.
+  // Con "Tiene turno": la jornada semanal de la persona (todas sus agendas) se ajusta a las horas
+  // de su contrato Ley 19.664 (promedio del ciclo de 6 semanas), con la proporción de cada actividad.
   const personaDe = (prof) => (prof.rut ? `rut:${prof.rut}` : `nom:${normalizeText(prof.name)}`);
   const minJornadaTurno = new Map();
   for (const agenda of agendas) {
     const profPorId = new Map(agenda.professionals.map((p) => [p.id, p]));
     for (const b of agenda.blocks) {
       const prof = profPorId.get(b.professionalId);
-      if (!prof?.hasTurno || rotacionDe(prof) || b.isShift || !b.activity || /15.?076/.test(b.ley || '')) continue;
+      if (!prof?.hasTurno || rotacionDe(prof) || b.isShift || !b.activity || /15\.?076/.test(b.ley || '')) continue;
       minJornadaTurno.set(personaDe(prof), (minJornadaTurno.get(personaDe(prof)) || 0) + b.durationMinutes);
     }
   }
-  const factorTurnoPersona = new Map([...minJornadaTurno].map(([k, m]) => [k, factorAjusteTurno(m / 60)]));
+  const objetivoTurno = (persona) => (persona.startsWith('rut:') ? objetivoAjusteTurno(contratosPorRut.get(persona.slice(4)) || []) : 0);
+  const factorTurnoPersona = new Map([...minJornadaTurno].map(([k, m]) => [k, factorAjusteTurno(m / 60, objetivoTurno(k))]));
   const ajustadosTurno = new Set();
+  const turnoSinContrato = new Set();
 
   // 1. Agregar bloques (sin turnos) por persona + proceso + especialidad + actividad.
   const filas = new Map();
@@ -263,7 +266,8 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
         : (b.specialty || prof.specialtyCatalog || agenda.serviceSpecialty || 'No Aplica');
       // El servicio entra en la clave porque algunas equivalencias de código dependen de él.
       // Ley 15.076 (turno) por separado: va a su propio contrato.
-      const turno = /15\.?076/.test(b.ley || '');
+      // Un liberado de guardia hace sus horas 15.076 en horario diurno: van a jornada.
+      const turno = /15\.?076/.test(b.ley || '') && !(prof.rut && liberados.has(prof.rut));
       const clave = `${hoja}|${persona}|${agenda.serviceName}|${b.process}|${especialidad}|${normalizeText(b.activity)}|${turno ? 'T' : 'J'}|${prof.hrContrato || ''}`;
       if (!filas.has(clave)) {
         const catRef = cat
@@ -281,7 +285,8 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
       // Rotación de turno: el día que el turno bloquea no se hace la actividad esas semanas;
       // cuenta el promedio semanal del ciclo.
       const fTurno = !turno && prof.hasTurno && !rotacionDe(prof) ? (factorTurnoPersona.get(persona) ?? 1) : 1;
-      if (fTurno < 1) ajustadosTurno.add(`${prof.name} (${Math.round((minJornadaTurno.get(persona) / 60) * 10) / 10} h → 22 h)`);
+      if (fTurno < 1) ajustadosTurno.add(`${prof.name} (${Math.round((minJornadaTurno.get(persona) / 60) * 10) / 10} h → ${objetivoTurno(persona)} h)`);
+      else if (!turno && prof.hasTurno && !rotacionDe(prof) && !objetivoTurno(persona)) turnoSinContrato.add(prof.name);
       const minutos = b.durationMinutes * fTurno * (turno || b.isShift ? 1 : factorRotacion(rotacionDe(prof), b.day));
       f.minutos += minutos;
       if (b.hasPerformance && b.performance > 0) {
@@ -306,7 +311,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     const deHoja = todos.filter((c) => (hoja === 'medicos' ? esLeyMedica(c.ley) : !esLeyMedica(c.ley)));
     // Ley 15.076 es turno, no jornada: no se convierte en horas de gestión.
     const horasContrato = (deHoja.length ? deHoja : todos)
-      .filter((c) => !/15\.?076/.test(c.ley || ''))
+      .filter((c) => !esTurno15076(c))
       .reduce((s, c) => s + (c.numeroHoras || 0), 0);
     // Solo lo programado como jornada (lo marcado Ley 15.076 va a su contrato de turno).
     const programado = propias.filter((f) => f.hoja === hoja && !f.turno).reduce((s, f) => s + f.minutos / 60, 0);
@@ -343,7 +348,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     const todos = f0.rut ? (contratosPorRut.get(f0.rut) || []) : [];
     const deHoja = todos.filter((c) => (f0.hoja === 'medicos' ? esLeyMedica(c.ley) : !esLeyMedica(c.ley)));
     const usados = (deHoja.length ? deHoja : todos).slice().sort((a, b) => numCorr(a) - numCorr(b));
-    const es15076 = (c) => /15\.?076/.test(c.ley || '');
+    const es15076 = esTurno15076; // un liberado de guardia es diurno: su 15.076 es jornada
     // Jornada: contratos que no son 15.076 y tienen horas efectivas. Turno: contratos 15.076. Si la
     // persona no tiene contrato del tipo, las horas van a los del otro tipo.
     const conJornada = usados.filter((c) => !es15076(c) && (c.numeroHoras || 0) > 0);
@@ -469,7 +474,9 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Profesionales sin RUT en la agenda (no cruzan con RRHH)', lista(avisos.sinRut).join('; ') || '—'],
     ['RUT no encontrado en la Dotación cargada', lista(avisos.sinContrato).join('; ') || '—'],
     ['En comisión de servicio (contrato de otro establecimiento; se usan sus horas en comisión como contrato)', lista(enComision).join('; ') || '—'],
-    ['Con turno: jornada semanal ajustada a 22 h (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
+    ['Con turno: jornada semanal ajustada a las horas de su contrato Ley 19.664 (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
+    ['Liberados de guardia (marca de RRHH): su contrato Ley 15.076 se trató como jornada diurna, no como turno', lista(new Set([...contratosPorRut.values()].flat().filter((c) => c.liberadoGuardia && /15\.?076/.test(c.ley || '')).map((c) => c.nombreFuncionario))).join('; ') || '—'],
+    ['Con turno pero sin contrato Ley 19.664 y uno de turno (Ley 15.076 u honorarios de turno) a la vez en la Dotación (o sin RUT): no se ajustó', lista(turnoSinContrato).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
     ['Actividades sin Id_Actividad ministerial', lista(avisos.sinCodigoAct).join('; ') || '—'],

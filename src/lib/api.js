@@ -338,6 +338,11 @@ export async function quitarDirectivo(rut) {
   return request(`/hr/directivos/${encodeURIComponent(rut)}`, { method: 'DELETE' });
 }
 
+// Liberado de guardia: conserva su contrato Ley 15.076 pero es diurno (esas horas son jornada).
+export async function marcarLiberadoGuardia(rut, liberado) {
+  return request(`/hr/liberados-guardia/${encodeURIComponent(rut)}`, { method: liberado ? 'PUT' : 'DELETE' });
+}
+
 export const vincularRutProfesional = (externalId, professionalId, datos) => request(`/agendas/${encodeURIComponent(externalId)}/professionals/${encodeURIComponent(professionalId)}/rut`, { method: 'PUT', body: JSON.stringify(datos) });
 export const guardarEspecialidadesProfesional = (externalId, professionalId, datos) => request(`/agendas/${encodeURIComponent(externalId)}/professionals/${encodeURIComponent(professionalId)}/especialidades`, { method: 'PUT', body: JSON.stringify(datos) });
 export const guardarRotacionProfesional = (externalId, professionalId, rotacion) => request(`/agendas/${encodeURIComponent(externalId)}/professionals/${encodeURIComponent(professionalId)}/rotacion`, { method: 'PUT', body: JSON.stringify({ rotacion }) });

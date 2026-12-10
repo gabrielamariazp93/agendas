@@ -31,8 +31,23 @@ export const rotacionDe = (p) => normalizarRotacion(p?.rotacionSemanas, p?.rotac
 
 // Ajuste por turno (regla vigente, más simple que la rotación detallada): quien tiene marcado
 // "Tiene turno" programa una agenda semanal más larga porque el turno le bloquea un día distinto
-// cada semana; en el ciclo de 6 semanas su jornada promedia 22 h. El reporte reduce sus horas de
-// jornada a 22 h manteniendo la proporción de cada actividad. Si la agenda ya tiene 22 h o menos,
-// no se toca.
-export const HORAS_SEMANA_CON_TURNO = 22;
-export const factorAjusteTurno = (horasJornada, objetivo = HORAS_SEMANA_CON_TURNO) => (horasJornada > objetivo ? objetivo / horasJornada : 1);
+// cada semana; en el ciclo de 6 semanas su jornada promedia las horas de su contrato Ley 19.664
+// (22, 11, ...). El reporte reduce sus horas de jornada a esas horas manteniendo la proporción de
+// cada actividad. Sin contrato 19.664 en la Dotación, o si la agenda ya no las supera, no se toca.
+export const esLey19664 = (ley) => /19\.?664/.test(ley || '');
+export const horasContrato19664 = (contratos = []) => contratos.filter((c) => esLey19664(c.ley)).reduce((s, c) => s + (Number(c.numeroHoras ?? c.horas) || 0), 0);
+export const esLey15076 = (ley) => /15\.?076/.test(ley || '');
+// Contrato de turno: Ley 15.076, u honorarios con "Sistema de Turno = Sí" en la Dotación. Un
+// liberado de guardia (c.liberadoGuardia, marca de RRHH) conserva su contrato 15.076 pero es
+// diurno: ninguno de sus contratos es de turno.
+export const esContratoDeTurno = (c) => !c?.liberadoGuardia && (esLey15076(c?.ley) || (/HONORARIO/i.test(c?.ley || '') && !!c?.sistemaTurno));
+// Contrato 15.076 que sí es turno (no jornada programable): excluye a los liberados de guardia.
+export const esTurno15076 = (c) => esLey15076(c?.ley) && !c?.liberadoGuardia;
+// Marca los contratos de los RUT liberados de guardia (sin modificar los originales).
+export const marcarLiberados = (contratos, liberados) => (liberados?.size
+  ? contratos.map((c) => (liberados.has(c.rut) ? { ...c, liberadoGuardia: true } : c))
+  : contratos);
+// Solo se ajusta a quien tiene a la vez contrato Ley 19.664 y un contrato de turno (los que
+// programan así). Objetivo = suma de todas sus horas Ley 19.664 (p. ej. dos contratos de 11 h = 22 h).
+export const objetivoAjusteTurno = (contratos = []) => (contratos.some(esContratoDeTurno) ? horasContrato19664(contratos) : 0);
+export const factorAjusteTurno = (horasJornada, objetivo) => (objetivo > 0 && horasJornada > objetivo ? objetivo / horasJornada : 1);

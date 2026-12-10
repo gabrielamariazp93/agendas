@@ -368,6 +368,16 @@ model HrDirectivo {
   updatedAt DateTime @updatedAt
 }
 
+// Liberados de guardia (marca manual por RUT; la Dotación no lo trae): mantienen su contrato
+// Ley 15.076 pero ya no hacen turno, trabajan en horario diurno. Sus horas 15.076 se tratan como
+// jornada programable en agenda, no como turno, y no se les aplica el ajuste por turno.
+model HrLiberadoGuardia {
+  rut       String   @id
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 // Última carga de cada archivo de Dotación (uno por dispositivo), para validar en pantalla que lo
 // cargado corresponde al archivo más reciente: nombre, fecha de modificación del archivo y totales.
 model HrCarga {
@@ -403,6 +413,9 @@ model HrContract {
   // guarda las horas efectivas al centro) y "Sistema de Turno = Si".
   horasContrato        Float?
   sistemaTurno         Boolean   @default(false)
+  // Columna "Observaciones" de la hoja RRHH Minsal: LG (liberado de guardia), PAO (periodo
+  // asistencial obligatorio), BECA (becario), u otro texto tal cual.
+  observacion          String?
   // Archivo de Dotación del que viene: HOSPITAL | CESAM_CENTRO | CESAM_CIAS | ODONTOLOGIA. Cada uno
   // se carga por separado (reemplaza solo sus filas) porque el formato ministerial se envía por
   // dispositivo.
