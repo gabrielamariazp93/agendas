@@ -3152,10 +3152,8 @@ function EspecialidadesDialog({ profesional, especialidadServicio, onGuardar, on
 
 // Especialidades de todo el equipo de la agenda en una sola tabla: la principal de cada uno y las
 // otras que hace (ej. Cirugía Adulto: cada cirujano con su subespecialidad).
-function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGuardar, onGuardarRotacion, onCerrar }) {
-  const rotTexto = (r) => (r ? `${r.semanas}|${r.inicio}` : '');
-  const inicial = () => Object.fromEntries(profesionales.map((p) => [p.id, { principal: p.especialidad || '', otras: p.otrasEspecialidades || [], rot: rotTexto(p.rotacion) }]));
-  const [rotTodos, setRotTodos] = useState('6|Lunes');
+function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGuardar, onCerrar }) {
+  const inicial = () => Object.fromEntries(profesionales.map((p) => [p.id, { principal: p.especialidad || '', otras: p.otrasEspecialidades || [], turno: !!p.tieneTurno }]));
   const [valores, setValores] = useState(inicial);
   const [catalogo, setCatalogo] = useState({}); // tipo -> [especialidades]
   const [guardando, setGuardando] = useState(false);
@@ -3169,7 +3167,7 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
   }, [tipos.join('|')]);
   const cambiados = profesionales.filter((p) => {
     const v = valores[p.id];
-    return v.principal !== (p.especialidad || '') || v.otras.join('|') !== (p.otrasEspecialidades || []).join('|') || v.rot !== rotTexto(p.rotacion);
+    return v.principal !== (p.especialidad || '') || v.otras.join('|') !== (p.otrasEspecialidades || []).join('|') || v.turno !== !!p.tieneTurno;
   });
   const set = (id, cambio) => setValores((prev) => ({ ...prev, [id]: { ...prev[id], ...cambio } }));
 
@@ -3180,13 +3178,7 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
       for (const p of cambiados) {
         const v = valores[p.id];
         const efectiva = v.principal || especialidadServicio || '';
-        if (v.principal !== (p.especialidad || '') || v.otras.join('|') !== (p.otrasEspecialidades || []).join('|')) {
-          await onGuardar(p.id, { especialidad: v.principal || null, otrasEspecialidades: v.otras.filter((e) => e !== efectiva) }, false);
-        }
-        if (v.rot !== rotTexto(p.rotacion)) {
-          const [semanas, inicio] = v.rot ? v.rot.split('|') : [];
-          await onGuardarRotacion(p.id, v.rot ? { semanas: Number(semanas), inicio } : null, false);
-        }
+        await onGuardar(p.id, { especialidad: v.principal || null, otrasEspecialidades: v.otras.filter((e) => e !== efectiva), tieneTurno: v.turno }, false);
       }
       await onGuardar(null, null, true);
       onCerrar();
@@ -3201,7 +3193,7 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
       <div className="bg-white rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="px-4 pt-4 pb-2 flex items-start justify-between gap-3">
           <div>
-            <div className="text-sm font-semibold text-slate-800">Especialidades y rotación de turno del equipo</div>
+            <div className="text-sm font-semibold text-slate-800">Especialidades y turno del equipo</div>
             <div className="text-[11px] text-slate-500 mt-0.5">
               La especialidad principal de cada profesional y las otras que hace. En su tabla, cada fila de cupos puede ir a cualquiera de ellas.
               {especialidadServicio ? ` Vacío = la del servicio (${especialidadServicio}).` : ''}
@@ -3211,14 +3203,10 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
         </div>
         <div className="px-4 overflow-auto pb-3">
           <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-[#F7F4FD] border border-[#D9CCF2] px-3 py-2 text-[11px] text-slate-600">
-            <span className="font-semibold text-[#6B5CA5]">Rotación de turno:</span>
-            aplicar
-            <select value={rotTodos} onChange={(e) => setRotTodos(e.target.value)} className="border border-slate-300 rounded px-1.5 py-0.5 bg-white">
-              {Array.from({ length: 11 }, (_, i) => i + 2).flatMap((n) => DIAS_SEMANA_ROT.map((d) => <option key={`${n}|${d}`} value={`${n}|${d}`}>{n} semanas, semana 1 bloquea {d}</option>))}
-            </select>
-            <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, rot: rotTodos }])))} className="text-[#6B5CA5] font-medium hover:underline">a todos</button>
-            <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, rot: '' }])))} className="text-slate-500 hover:underline">quitar a todos</button>
-            <span className="text-slate-400">· o elige por profesional en la última columna. El reporte usa el promedio del ciclo.</span>
+            <span className="font-semibold text-[#6B5CA5]">Tiene turno:</span>
+            <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, turno: true }])))} className="text-[#6B5CA5] font-medium hover:underline">marcar a todos</button>
+            <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, turno: false }])))} className="text-slate-500 hover:underline">desmarcar a todos</button>
+            <span className="text-slate-400">· o marca por profesional en la última columna. Con turno, su jornada semanal se ajusta a 22 h en el reporte (promedio de 6 semanas).</span>
           </div>
           <table className="w-full text-xs">
             <thead className="text-slate-500 bg-slate-50">
@@ -3226,7 +3214,7 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
                 <th className="text-left font-medium px-2 py-1.5">Profesional</th>
                 <th className="text-left font-medium px-2 py-1.5">Especialidad principal</th>
                 <th className="text-left font-medium px-2 py-1.5">Otras especialidades</th>
-                <th className="text-left font-medium px-2 py-1.5">Rotación de turno</th>
+                <th className="text-center font-medium px-2 py-1.5">Tiene turno</th>
               </tr>
             </thead>
             <tbody>
@@ -3264,11 +3252,8 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
                         </select>
                       </div>
                     </td>
-                    <td className="px-2 py-1.5">
-                      <select value={v.rot} onChange={(e) => set(p.id, { rot: e.target.value })} className={`rounded-lg border px-2 py-1 text-[11px] bg-white max-w-[200px] ${v.rot ? 'border-[#D9CCF2] text-[#6B5CA5]' : 'border-slate-300'}`}>
-                        <option value="">Sin rotación</option>
-                        {Array.from({ length: 11 }, (_, i) => i + 2).flatMap((n) => DIAS_SEMANA_ROT.map((d) => <option key={`${n}|${d}`} value={`${n}|${d}`}>{n} sem · desde {d}</option>))}
-                      </select>
+                    <td className="px-2 py-1.5 text-center">
+                      <input type="checkbox" checked={v.turno} onChange={(e) => set(p.id, { turno: e.target.checked })} />
                     </td>
                   </tr>
                 );
@@ -3707,141 +3692,94 @@ function factorRotacion(rot, dia) {
 }
 const esBloqueDeTurno = (b) => b.esTurno || esLey15076(b);
 
-// Panel de rotación de turno de un profesional: configuración y simulación del ciclo.
-function RotacionTurnoPanel({ profesional, bloques, puedeEditar, onGuardar }) {
-  const rot = profesional.rotacion || null;
-  const [editando, setEditando] = useState(false);
-  const [semanas, setSemanas] = useState(rot?.semanas || 6);
-  const [inicio, setInicio] = useState(rot?.inicio || 'Lunes');
+// Panel "Tiene turno" de un profesional: quien tiene turno programa una agenda semanal más larga
+// (el turno le bloquea un día distinto cada semana); en el ciclo de 6 semanas su jornada promedia
+// 22 h. El reporte ajusta su jornada a 22 h manteniendo la proporción de cada actividad (misma
+// regla que server/lib/rotacion.js: factorAjusteTurno).
+const HORAS_SEMANA_CON_TURNO = 22;
+function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno }) {
   const [guardando, setGuardando] = useState(false);
-  const [abierto, setAbierto] = useState(true);
-  const jornada = bloques.filter((b) => !esBloqueDeTurno(b));
-  const tieneTurno = profesional.tieneTurno || profesional.esSoloTurno || bloques.some(esBloqueDeTurno);
-  if (!rot && !puedeEditar) return null;
-  if (!rot && !tieneTurno && !editando) return null;
+  const [abierto, setAbierto] = useState(false);
+  const tiene = !!profesional.tieneTurno;
+  if (!tiene && !puedeEditar) return null;
   const fmt = (h) => (Math.round(h * 10) / 10).toLocaleString('es-CL');
+  const jornada = bloques.filter((b) => !esBloqueDeTurno(b) && b.actividad);
+  const horas = jornada.reduce((s, b) => s + b.duracionMin / 60, 0);
+  const f = horas > HORAS_SEMANA_CON_TURNO ? HORAS_SEMANA_CON_TURNO / horas : 1;
   const cuposDe = (b) => (b.tieneRendimiento ? Math.round((b.rendimiento || 0) * (b.duracionMin / 60)) : 0);
-  const horasSemanaNominal = jornada.reduce((s, b) => s + b.duracionMin / 60, 0);
+  const cupos = jornada.reduce((s, b) => s + cuposDe(b), 0);
 
-  async function guardar(valor) {
+  async function cambiar(valor) {
     setGuardando(true);
-    try {
-      await onGuardar(valor);
-      setEditando(false);
-    } catch (err) {
-      alert(err.message || 'No se pudo guardar la rotación.');
-    } finally {
-      setGuardando(false);
-    }
+    try { await onCambiarTurno(valor); } catch (err) { alert(err.message || 'No se pudo guardar.'); } finally { setGuardando(false); }
   }
 
-  const config = (
-    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-      Ciclo de
-      <select value={semanas} onChange={(e) => setSemanas(Number(e.target.value))} className="border border-slate-300 rounded px-1.5 py-0.5 bg-white">
-        {Array.from({ length: 11 }, (_, i) => i + 2).map((n) => <option key={n} value={n}>{n}</option>)}
-      </select>
-      semanas · la semana 1 el turno bloquea el
-      <select value={inicio} onChange={(e) => setInicio(e.target.value)} className="border border-slate-300 rounded px-1.5 py-0.5 bg-white">
-        {DIAS_SEMANA_ROT.map((d) => <option key={d} value={d}>{d}</option>)}
-      </select>
-      y cada semana siguiente el día anterior.
-      <button onClick={() => guardar({ semanas, inicio })} disabled={guardando} style={{ background: '#4C7C74' }} className="text-white rounded px-2 py-0.5 font-medium disabled:opacity-50">Guardar</button>
-      {rot && <button onClick={() => guardar(null)} disabled={guardando} className="text-[#B6522F] hover:underline">Quitar rotación</button>}
-      <button onClick={() => setEditando(false)} disabled={guardando} className="text-slate-500 hover:underline">Cancelar</button>
-      {guardando && <Loader2 size={12} className="animate-spin" />}
-    </div>
+  const casilla = puedeEditar && (
+    <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+      <input type="checkbox" checked={tiene} disabled={guardando} onChange={(e) => cambiar(e.target.checked)} />
+      Tiene turno
+      {guardando && <Loader2 size={12} className="animate-spin text-slate-400" />}
+    </label>
   );
 
-  if (!rot) {
+  if (!tiene) {
     return (
-      <div className="mb-2.5 rounded-lg border border-dashed border-slate-300 px-3 py-2">
-        {editando ? config : (
-          <button onClick={() => setEditando(true)} className="text-[11px] text-[#4C7C74] hover:underline">
-            Configurar rotación de turno (el turno bloquea un día distinto cada semana)
-          </button>
-        )}
+      <div className="mb-2.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
+        {casilla}
+        <span>— márcalo si hace turno: su jornada semanal se ajusta a {HORAS_SEMANA_CON_TURNO} h en el reporte (promedio de 6 semanas).</span>
       </div>
     );
   }
 
-  const bloqueados = diasBloqueadosRotacion(rot);
-  const semanasCiclo = bloqueados.map((dia, k) => {
-    const hechas = jornada.filter((b) => b.dia !== dia);
-    return { n: k + 1, dia, horas: hechas.reduce((s, b) => s + b.duracionMin / 60, 0), cupos: hechas.reduce((s, b) => s + cuposDe(b), 0) };
-  });
-  const promedio = semanasCiclo.reduce((s, w) => s + w.horas, 0) / rot.semanas;
-  const cuposNominal = jornada.reduce((s, b) => s + cuposDe(b), 0);
-  const cuposPromedio = semanasCiclo.reduce((s, w) => s + w.cupos, 0) / rot.semanas;
-  // Por actividad: horas y cupos de la agenda semanal vs. promedio del ciclo.
   const porActividad = new Map();
   for (const b of jornada) {
-    const k = `${b.proceso || ''}|${b.actividad || '(sin prestación)'}`;
-    const a = porActividad.get(k) || { actividad: b.actividad || '(sin prestación)', proceso: b.proceso || '', h: 0, hProm: 0, c: 0, cProm: 0 };
-    const f = factorRotacion(rot, b.dia);
-    a.h += b.duracionMin / 60; a.hProm += (b.duracionMin / 60) * f; a.c += cuposDe(b); a.cProm += cuposDe(b) * f;
+    const k = `${b.proceso || ''}|${b.actividad}`;
+    const a = porActividad.get(k) || { actividad: b.actividad, proceso: b.proceso || '', h: 0, c: 0 };
+    a.h += b.duracionMin / 60; a.c += cuposDe(b);
     porActividad.set(k, a);
   }
-  const actividades = [...porActividad.values()].sort((x, y) => y.hProm - x.hProm);
+  const actividades = [...porActividad.values()].sort((x, y) => y.h - x.h);
 
   return (
     <div className="mb-2.5 rounded-lg border border-[#D9CCF2] bg-[#F7F4FD] px-3 py-2">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
-        <span className="font-semibold text-[#6B5CA5]">Rotación de turno</span>
+        {casilla || <span className="font-semibold text-[#6B5CA5]">Tiene turno</span>}
         <span className="text-slate-600">
-          ciclo de {rot.semanas} semanas · agenda semanal <b>{fmt(horasSemanaNominal)} h</b> → promedio real <b className="text-[#6B5CA5]">{fmt(promedio)} h/semana</b>
-          {cuposNominal > 0 && <> · cupos {cuposNominal} → <b className="text-[#6B5CA5]">{fmt(cuposPromedio)}</b>/semana</>}
+          {f < 1
+            ? <>agenda semanal <b>{fmt(horas)} h</b> → en el reporte <b className="text-[#6B5CA5]">{HORAS_SEMANA_CON_TURNO} h/semana</b> (promedio de 6 semanas){cupos > 0 && <> · cupos {cupos} → <b className="text-[#6B5CA5]">{fmt(cupos * f)}</b>/semana</>}</>
+            : <>agenda semanal de {fmt(horas)} h: no supera {HORAS_SEMANA_CON_TURNO} h, se informa tal cual.</>}
         </span>
-        <button onClick={() => setAbierto((v) => !v)} className="text-[#6B5CA5] hover:underline">{abierto ? 'Ocultar detalle' : 'Ver detalle'}</button>
-        {puedeEditar && !editando && <button onClick={() => { setSemanas(rot.semanas); setInicio(rot.inicio); setEditando(true); }} className="text-[#6B5CA5] hover:underline">Cambiar</button>}
+        {f < 1 && <button onClick={() => setAbierto((v) => !v)} className="text-[#6B5CA5] hover:underline">{abierto ? 'Ocultar detalle' : 'Ver por actividad'}</button>}
       </div>
-      {editando && <div className="mt-2">{config}</div>}
-      {abierto && (
-        <div className="mt-2 grid gap-3 lg:grid-cols-[auto_1fr]">
-          <table className="text-[11px] bg-white rounded border border-slate-200 self-start">
-            <thead className="text-slate-500 bg-slate-50"><tr><th className="px-2 py-1 text-left font-medium">Semana</th><th className="px-2 py-1 text-left font-medium">Bloquea</th><th className="px-2 py-1 text-right font-medium">Horas</th><th className="px-2 py-1 text-right font-medium">Cupos</th></tr></thead>
-            <tbody>
-              {semanasCiclo.map((w) => (
-                <tr key={w.n} className="border-t border-slate-100">
-                  <td className="px-2 py-0.5">{w.n}</td><td className="px-2 py-0.5">{w.dia}</td>
-                  <td className="px-2 py-0.5 text-right">{fmt(w.horas)}</td><td className="px-2 py-0.5 text-right">{w.cupos}</td>
-                </tr>
-              ))}
-              <tr className="border-t border-slate-200 font-semibold text-[#6B5CA5]"><td className="px-2 py-0.5" colSpan={2}>Promedio</td><td className="px-2 py-0.5 text-right">{fmt(promedio)}</td><td className="px-2 py-0.5 text-right">{fmt(cuposPromedio)}</td></tr>
-            </tbody>
-          </table>
-          <table className="text-[11px] bg-white rounded border border-slate-200 self-start w-full">
-            <thead className="text-slate-500 bg-slate-50">
-              <tr>
-                <th className="px-2 py-1 text-left font-medium">Actividad</th>
-                <th className="px-2 py-1 text-right font-medium">h/sem agenda</th>
-                <th className="px-2 py-1 text-right font-medium">h/sem promedio</th>
-                <th className="px-2 py-1 text-right font-medium">% del tiempo</th>
-                <th className="px-2 py-1 text-right font-medium">Cupos promedio</th>
+      {abierto && f < 1 && (
+        <table className="mt-2 text-[11px] bg-white rounded border border-slate-200 w-full">
+          <thead className="text-slate-500 bg-slate-50">
+            <tr>
+              <th className="px-2 py-1 text-left font-medium">Actividad</th>
+              <th className="px-2 py-1 text-right font-medium">h/sem agenda</th>
+              <th className="px-2 py-1 text-right font-medium">h/sem en reporte</th>
+              <th className="px-2 py-1 text-right font-medium">% del tiempo</th>
+              <th className="px-2 py-1 text-right font-medium">Cupos en reporte</th>
+            </tr>
+          </thead>
+          <tbody>
+            {actividades.map((a) => (
+              <tr key={`${a.proceso}|${a.actividad}`} className="border-t border-slate-100">
+                <td className="px-2 py-0.5" style={{ color: a.proceso ? COLOR_PROCESO[a.proceso] : undefined }}>{a.actividad}</td>
+                <td className="px-2 py-0.5 text-right">{fmt(a.h)}</td>
+                <td className="px-2 py-0.5 text-right font-medium">{fmt(a.h * f)}</td>
+                <td className="px-2 py-0.5 text-right">{fmt((a.h / horas) * 100)}%</td>
+                <td className="px-2 py-0.5 text-right">{a.c ? fmt(a.c * f) : '—'}</td>
               </tr>
-            </thead>
-            <tbody>
-              {actividades.map((a) => (
-                <tr key={`${a.proceso}|${a.actividad}`} className="border-t border-slate-100">
-                  <td className="px-2 py-0.5" style={{ color: a.proceso ? COLOR_PROCESO[a.proceso] : undefined }}>{a.actividad}</td>
-                  <td className="px-2 py-0.5 text-right">{fmt(a.h)}</td>
-                  <td className="px-2 py-0.5 text-right font-medium">{fmt(a.hProm)}</td>
-                  <td className="px-2 py-0.5 text-right">{promedio > 0 ? `${fmt((a.hProm / promedio) * 100)}%` : '—'}</td>
-                  <td className="px-2 py-0.5 text-right">{a.c ? fmt(a.cProm) : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="lg:col-span-2 text-[10px] text-slate-500">
-            El resumen ministerial y la nómina de RRHH usan el promedio del ciclo (no la agenda semanal) para las horas y cupos de jornada de este profesional. Las actividades de turno (Ley 15.076) no se descuentan.
-          </div>
-        </div>
+            ))}
+          </tbody>
+        </table>
       )}
     </div>
   );
 }
 
-function TablaAgendaProfesional({ onGuardarRotacion, puedeEditarEsp = false, onEditarEspecialidades, onCambiarEspecialidadBloque, onCambiarPrincipal, profesional, especialidad, servicio, bloques, soloLectura, onAgregarFila, onEditarFila, onEliminarFila, onLimpiar, onEliminarProfesional }) {
+function TablaAgendaProfesional({ onCambiarTurno, puedeEditarEsp = false, onEditarEspecialidades, onCambiarEspecialidadBloque, onCambiarPrincipal, profesional, especialidad, servicio, bloques, soloLectura, onAgregarFila, onEditarFila, onEliminarFila, onLimpiar, onEliminarProfesional }) {
   const conLey = /M[EÉ]DICO/i.test(profesional?.tipo || '');
   // Varias especialidades: la principal y las otras que hace; cada bloque dice a cuál corresponde.
   // Las del profesional (principal + otras) y las que ya usan sus bloques.
@@ -4168,7 +4106,7 @@ function TablaAgendaProfesional({ onGuardarRotacion, puedeEditarEsp = false, onE
         </div>
       )}
 
-      <RotacionTurnoPanel profesional={profesional} bloques={bloques} puedeEditar={puedeEditarEsp} onGuardar={onGuardarRotacion} />
+      <TurnoAjustePanel profesional={profesional} bloques={bloques} puedeEditar={puedeEditarEsp} onCambiarTurno={onCambiarTurno} />
 
       {topes.size > 0 && (
         <div className="mb-2.5 rounded-lg border border-[#F2C4C4] bg-[#FDECEC] px-3 py-2 text-[11px] text-[#9B2C2C] flex items-center justify-between gap-2 flex-wrap">
@@ -6026,7 +5964,7 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
               onClick={() => setDialogo({ tipo: 'equipoEspecialidades' })}
               className="w-full text-left px-3 pb-2 text-[11px] text-[#4C7C74] font-medium hover:underline"
             >
-              Especialidades y rotación del equipo
+              Especialidades y turno del equipo
             </button>
           )}
           {hayBecados && (
@@ -6131,7 +6069,7 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
                   puedeEditarEsp={puedeEspecialidades || !soloLectura}
                   onEditarEspecialidades={() => setDialogo({ tipo: 'especialidades', profesional })}
                   onCambiarPrincipal={(esp) => onGuardarEspecialidades(profesional.id, { especialidad: esp })}
-                  onGuardarRotacion={(rot) => onGuardarRotacion(profesional.id, rot)}
+                  onCambiarTurno={(v) => onGuardarEspecialidades(profesional.id, { tieneTurno: v })}
                   onCambiarEspecialidadBloque={(bloqueId, esp) => onEspecialidadBloque(bloqueId, esp).catch((err) => alert(err.message || 'No se pudo cambiar la especialidad.'))}
                   profesional={profesional}
                   especialidad={profesional.especialidad || especialidad}
@@ -6189,7 +6127,6 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
           especialidadServicio={especialidad}
           onCerrar={() => setDialogo(null)}
           onGuardar={(id, datos, fin) => (fin ? onGuardarEspecialidades(null, null, true) : onGuardarEspecialidades(id, datos, false))}
-          onGuardarRotacion={(id, rot) => onGuardarRotacion(id, rot, false)}
         />
       )}
       {dialogo?.tipo === 'especialidades' && (

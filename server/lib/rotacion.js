@@ -28,3 +28,11 @@ export function factorRotacion(rotacion, dia) {
 export const esBloqueTurno = (b) => !!(b.isShift ?? b.esTurno) || /15\.?076/.test(b.ley || '');
 
 export const rotacionDe = (p) => normalizarRotacion(p?.rotacionSemanas, p?.rotacionInicio);
+
+// Ajuste por turno (regla vigente, más simple que la rotación detallada): quien tiene marcado
+// "Tiene turno" programa una agenda semanal más larga porque el turno le bloquea un día distinto
+// cada semana; en el ciclo de 6 semanas su jornada promedia 22 h. El reporte reduce sus horas de
+// jornada a 22 h manteniendo la proporción de cada actividad. Si la agenda ya tiene 22 h o menos,
+// no se toca.
+export const HORAS_SEMANA_CON_TURNO = 22;
+export const factorAjusteTurno = (horasJornada, objetivo = HORAS_SEMANA_CON_TURNO) => (horasJornada > objetivo ? objetivo / horasJornada : 1);

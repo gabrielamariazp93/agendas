@@ -28,7 +28,7 @@ import {
 import { construirHtmlOffline, normalizarTrabajoOffline, reemplazarProfesionalesYBloques, trabajoDesdeHtml } from './lib/agendaOffline.js';
 import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js';
 import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato } from './lib/resumenMinisterial.js';
-import { normalizarRotacion, rotacionDe, factorRotacion } from './lib/rotacion.js';
+import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno } from './lib/rotacion.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
 import { registrarRutasCostos } from './lib/costos.js';
@@ -1063,7 +1063,7 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
       select: {
         serviceName: true,
         serviceSpecialty: true,
-        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true, hrContrato: true, comisionServicio: true, comisionOrigen: true, comisionHoras: true, rotacionSemanas: true, rotacionInicio: true } },
+        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true, hrContrato: true, comisionServicio: true, comisionOrigen: true, comisionHoras: true, rotacionSemanas: true, rotacionInicio: true, hasTurno: true } },
         blocks: {
           select: {
             professionalId: true, process: true, activity: true, durationMinutes: true, isShift: true, ley: true, specialty: true, day: true,
@@ -1249,7 +1249,7 @@ app.get('/api/hr/summary', async (req, res) => {
     prisma.hrDirectivo.findMany(),
     prisma.agendaProfessional.findMany({
       where: { agenda: { planningPeriod: periodo } },
-      select: { id: true, name: true, rut: true, hrContrato: true, rotacionSemanas: true, rotacionInicio: true, agenda: { select: { serviceName: true } } },
+      select: { id: true, name: true, rut: true, hrContrato: true, hasTurno: true, rotacionSemanas: true, rotacionInicio: true, agenda: { select: { serviceName: true } } },
     }),
     // Por profesional, ley y día: las actividades Ley 15.076 van a su contrato de turno, y el día
     // sirve para descontar la rotación de turno.
@@ -1306,6 +1306,13 @@ app.get('/api/hr/summary', async (req, res) => {
       const tokensDot = tokensNombre(c0.nombreFuncionario);
       matches = sinRut.filter((x) => coincideNombre(x.tokens, tokensDot)).map((x) => x.p);
       coincidenciaPorNombre = matches.length > 0;
+    }
+    // Con turno: su jornada semanal se ajusta a 22 h (promedio del ciclo de 6 semanas), en
+    // proporción. Quien tiene la rotación detallada configurada ya viene descontado por día.
+    const conAjuste = matches.filter((p) => p.hasTurno && !rotacionDe(p));
+    const fTurno = factorAjusteTurno(conAjuste.reduce((s, p) => s + p.minutosJornada, 0) / 60);
+    if (fTurno < 1) {
+      matches = matches.map((p) => (conAjuste.includes(p) ? { ...p, minutosJornada: p.minutosJornada * fTurno, minutos: p.minutosJornada * fTurno + p.minutosTurno } : p));
     }
     const servicios = [...new Set(matches.map((p) => p.agenda.serviceName))];
     const dir = directivos.get(rut);
@@ -2698,13 +2705,15 @@ app.put('/api/agendas/:externalId/professionals/:professionalId/especialidades',
       data: {
         ...(especialidad !== undefined ? { specialtyCatalog: especialidad } : {}),
         ...(otras !== undefined ? { otherSpecialties: otras.filter((e) => e !== principal) } : {}),
+        // "Tiene turno" también es clasificación: define el ajuste a 22 h en el reporte.
+        ...(typeof req.body?.tieneTurno === 'boolean' ? { hasTurno: req.body.tieneTurno } : {}),
       },
     });
     await createAudit(tx, agenda.id, req.authUser, 'update', 'professional', professional.externalId || professional.id, { especialidades: req.body });
     return next;
   });
   if (!updated) return;
-  res.json({ id: updated.externalId || updated.id, especialidad: updated.specialtyCatalog ?? null, otrasEspecialidades: updated.otherSpecialties || [] });
+  res.json({ id: updated.externalId || updated.id, especialidad: updated.specialtyCatalog ?? null, otrasEspecialidades: updated.otherSpecialties || [], tieneTurno: updated.hasTurno });
 });
 
 // Rotación de turno del profesional: { semanas, inicio } o null para quitarla.

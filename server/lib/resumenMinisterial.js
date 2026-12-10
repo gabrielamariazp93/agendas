@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { factorRotacion, rotacionDe } from './rotacion.js';
+import { factorRotacion, rotacionDe, factorAjusteTurno } from './rotacion.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as XLSX from 'xlsx';
@@ -225,6 +225,21 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
   const excluidosNoProfesionales = new Set();
   const catalogoPorClave = new Map(catalogo.map((c) => [`${c.process}|${c.profession}|${c.specialty}|${normalizeText(c.activity)}`, c]));
 
+  // Con "Tiene turno": la jornada semanal de la persona (todas sus agendas) se ajusta a 22 h,
+  // el promedio del ciclo de 6 semanas, manteniendo la proporción de cada actividad.
+  const personaDe = (prof) => (prof.rut ? `rut:${prof.rut}` : `nom:${normalizeText(prof.name)}`);
+  const minJornadaTurno = new Map();
+  for (const agenda of agendas) {
+    const profPorId = new Map(agenda.professionals.map((p) => [p.id, p]));
+    for (const b of agenda.blocks) {
+      const prof = profPorId.get(b.professionalId);
+      if (!prof?.hasTurno || rotacionDe(prof) || b.isShift || !b.activity || /15.?076/.test(b.ley || '')) continue;
+      minJornadaTurno.set(personaDe(prof), (minJornadaTurno.get(personaDe(prof)) || 0) + b.durationMinutes);
+    }
+  }
+  const factorTurnoPersona = new Map([...minJornadaTurno].map(([k, m]) => [k, factorAjusteTurno(m / 60)]));
+  const ajustadosTurno = new Set();
+
   // 1. Agregar bloques (sin turnos) por persona + proceso + especialidad + actividad.
   const filas = new Map();
   for (const agenda of agendas) {
@@ -265,7 +280,9 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
       const f = filas.get(clave);
       // Rotación de turno: el día que el turno bloquea no se hace la actividad esas semanas;
       // cuenta el promedio semanal del ciclo.
-      const minutos = b.durationMinutes * (turno || b.isShift ? 1 : factorRotacion(rotacionDe(prof), b.day));
+      const fTurno = !turno && prof.hasTurno && !rotacionDe(prof) ? (factorTurnoPersona.get(persona) ?? 1) : 1;
+      if (fTurno < 1) ajustadosTurno.add(`${prof.name} (${Math.round((minJornadaTurno.get(persona) / 60) * 10) / 10} h → 22 h)`);
+      const minutos = b.durationMinutes * fTurno * (turno || b.isShift ? 1 : factorRotacion(rotacionDe(prof), b.day));
       f.minutos += minutos;
       if (b.hasPerformance && b.performance > 0) {
         f.minRend += minutos;
@@ -452,6 +469,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Profesionales sin RUT en la agenda (no cruzan con RRHH)', lista(avisos.sinRut).join('; ') || '—'],
     ['RUT no encontrado en la Dotación cargada', lista(avisos.sinContrato).join('; ') || '—'],
     ['En comisión de servicio (contrato de otro establecimiento; se usan sus horas en comisión como contrato)', lista(enComision).join('; ') || '—'],
+    ['Con turno: jornada semanal ajustada a 22 h (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
     ['Actividades sin Id_Actividad ministerial', lista(avisos.sinCodigoAct).join('; ') || '—'],
