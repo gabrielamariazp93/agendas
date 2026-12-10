@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList, Cell } from 'recharts';
 import {
   Bell, FileText, MessageSquare, LayoutGrid, Plus, X, ChevronDown, Pencil,
-  CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search, Upload
+  CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search, Upload, Calculator
 } from 'lucide-react';
 import {
   createAgenda,
@@ -53,7 +53,14 @@ import {
   fetchCatalogSpecialties,
   previewAgendaExcel,
   applyAgendaExcel,
+  fetchVinculosPorNombre,
+  guardarVinculosPorNombre,
+  vincularRutProfesional,
+  guardarEspecialidadesProfesional,
+  guardarEspecialidadBloque,
+  guardarRotacionProfesional,
 } from './src/lib/api.js';
+import CostosTab from './src/CostosTab.jsx';
 
 /* ---------------------------------------------------------
    Taxonomía real: proceso -> actividades trazadoras
@@ -2509,8 +2516,13 @@ function hhmmDesdeMin(mins) {
 
 let bloqueIdCounter = 1000;
 function nuevoBloqueId() { bloqueIdCounter += 1; return `bl${bloqueIdCounter}`; }
-let profesionalIdCounter = 100;
-function nuevoProfesionalId() { profesionalIdCounter += 1; return `prof${profesionalIdCounter}`; }
+// Id único: antes era un contador ("prof101", "prof102"...) que volvía a partir al recargar la
+// página y chocaba con profesionales ya guardados en la agenda.
+let profesionalIdCounter = 0;
+function nuevoProfesionalId() {
+  profesionalIdCounter += 1;
+  return `prof-${Date.now().toString(36)}-${profesionalIdCounter.toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
 function M(hhmm) { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; }
 
 // Calcula día/hora/actividad por defecto para una fila nueva insertada entre "anterior" y "siguiente" (cualquiera puede ser null).
@@ -2927,8 +2939,369 @@ function SelectorContrato({ contratos, valor, onCambiar, compacto = false }) {
   );
 }
 
-function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionInicial, tieneTurnoInicial, rutInicial, especialidadInicial, contratoInicial, especialidadServicio, onConfirmar, onCancelar }) {
+// Asociar un profesional ya cargado en la agenda a su RUT de la nómina de RRHH. Solo cambia RUT y
+// contrato (no la programación), así que se puede usar también en agendas enviadas o aprobadas.
+function VincularRutDialog({ profesional, onGuardar, onCerrar }) {
+  const [busqueda, setBusqueda] = useState(() => tokensBusquedaNombre(profesional.nombre));
+  const [resultados, setResultados] = useState([]);
+  const [buscando, setBuscando] = useState(false);
+  const [elegido, setElegido] = useState(null);
+  const [contrato, setContrato] = useState(null);
+  const [usarNombre, setUsarNombre] = useState(true);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (busqueda.trim().length < 2) { setResultados([]); return; }
+    let cancelado = false;
+    setBuscando(true);
+    const t = setTimeout(async () => {
+      try {
+        const data = await fetchHrPersonas(busqueda.trim());
+        if (!cancelado) setResultados(data.items || []);
+      } catch (_e) {
+        if (!cancelado) setResultados([]);
+      } finally {
+        if (!cancelado) setBuscando(false);
+      }
+    }, 300);
+    return () => { cancelado = true; clearTimeout(t); };
+  }, [busqueda]);
+
+  async function guardar(datos) {
+    setGuardando(true);
+    setError('');
+    try {
+      await onGuardar(datos);
+      onCerrar();
+    } catch (err) {
+      setError(err.message || 'No se pudo guardar el vínculo.');
+      setGuardando(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 flex items-center justify-center z-[80] p-4" style={{ background: 'rgba(30,46,51,0.5)' }} onClick={() => !guardando && onCerrar()}>
+      <div className="bg-white rounded-xl w-full max-w-md p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-2 mb-2">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">Asociar RUT de RRHH</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {profesional.nombre}{profesional.rut ? ` · hoy vinculado a RUT ${profesional.rut}` : ' · sin RUT'}
+            </div>
+          </div>
+          <button onClick={onCerrar} disabled={guardando} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
+        </div>
+
+        {!elegido ? (
+          <>
+            <label className="text-xs text-slate-600 font-medium block mb-1">Buscar en la nómina (nombre, apellidos o RUT)</label>
+            <div className="relative">
+              <input
+                autoFocus
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:outline-none"
+              />
+              {buscando && <Loader2 size={13} className="animate-spin absolute right-2.5 top-2.5 text-slate-400" />}
+            </div>
+            <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+              {resultados.length === 0 && !buscando && (
+                <div className="px-3 py-3 text-[11px] text-slate-400 italic">
+                  {busqueda.trim().length < 2 ? 'Escribe al menos 2 letras.' : 'Sin resultados. Prueba solo con un apellido o con el RUT.'}
+                </div>
+              )}
+              {resultados.map((p) => (
+                <button key={p.rut} onClick={() => { setElegido(p); setContrato(null); }} className="w-full text-left px-3 py-2 hover:bg-slate-50">
+                  <div className="text-xs text-slate-700">{p.nombreFuncionario}</div>
+                  <div className="text-[10px] text-slate-400">
+                    RUT {p.rut}{p.dv ? `-${p.dv}` : ''}{p.cargo ? ` · ${p.cargo}` : ''}{p.horasContratadas ? ` · ${p.horasContratadas} h` : ''}
+                  </div>
+                  {p.unidad && <div className="text-[10px] text-slate-400 truncate">{p.unidad}</div>}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="rounded-lg border border-[#4C7C74]/30 bg-[#EBF5F2] px-3 py-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800">{elegido.nombreFuncionario}</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">RUT {elegido.rut}{elegido.dv ? `-${elegido.dv}` : ''}{elegido.cargo ? ` · ${elegido.cargo}` : ''}</div>
+                {elegido.unidad && <div className="text-[10px] text-slate-400">{elegido.unidad}</div>}
+              </div>
+              <button onClick={() => setElegido(null)} disabled={guardando} className="text-[10px] text-[#4C7C74] hover:underline shrink-0">Cambiar</button>
+            </div>
+            {elegido.contratos?.length > 1 && (
+              <label className="block mt-2 text-[11px] font-medium text-slate-700">
+                Contrato de esta agenda <span className="font-normal text-slate-500">({elegido.contratos.length} contratos vigentes)</span>
+                <SelectorContrato contratos={elegido.contratos} valor={contrato} onCambiar={setContrato} />
+              </label>
+            )}
+            <label className="flex items-center gap-2 mt-2 text-[11px] text-slate-600 cursor-pointer">
+              <input type="checkbox" checked={usarNombre} onChange={(e) => setUsarNombre(e.target.checked)} />
+              Usar el nombre de la Dotación en la agenda
+            </label>
+          </div>
+        )}
+
+        {error && <div className="mt-2 rounded-lg bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
+
+        <div className="flex items-center justify-between gap-2 mt-3">
+          {profesional.rut ? (
+            <button onClick={() => guardar({ rut: null })} disabled={guardando} className="text-[11px] text-[#B6522F] hover:underline disabled:opacity-50">Quitar vínculo</button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <button onClick={onCerrar} disabled={guardando} className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 text-slate-600">Cancelar</button>
+            <button
+              onClick={() => guardar({ rut: elegido.rut, contrato, nombre: elegido.nombreFuncionario, usarNombreDotacion: usarNombre })}
+              disabled={!elegido || guardando}
+              style={{ background: '#4C7C74' }}
+              className="text-xs px-3 py-1.5 rounded-lg text-white font-medium disabled:opacity-50 flex items-center gap-1.5"
+            >
+              {guardando && <Loader2 size={12} className="animate-spin" />} Asociar
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Especialidades de un profesional: la principal (o la del servicio) y otras que también hace.
+// Se puede usar aunque la agenda esté en solo lectura (admin / referente / subdirector).
+function EspecialidadesDialog({ profesional, especialidadServicio, onGuardar, onCerrar }) {
+  const [principal, setPrincipal] = useState(profesional.especialidad || '');
+  const [otras, setOtras] = useState(profesional.otrasEspecialidades || []);
+  const [lista, setLista] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    fetchCatalogSpecialties(profesional.tipo)
+      .then((l) => setLista((l || []).filter((e) => e !== 'No Aplica')))
+      .catch(() => setLista([]));
+  }, [profesional.tipo]);
+  const efectiva = principal || especialidadServicio || '';
+  async function guardar() {
+    setGuardando(true);
+    setError('');
+    try {
+      await onGuardar({ especialidad: principal || null, otrasEspecialidades: otras.filter((e) => e !== efectiva) });
+      onCerrar();
+    } catch (err) {
+      setError(err.message || 'No se pudo guardar.');
+      setGuardando(false);
+    }
+  }
+  return (
+    <div className="fixed inset-0 flex items-center justify-center z-[80] p-4" style={{ background: 'rgba(30,46,51,0.5)' }} onClick={() => !guardando && onCerrar()}>
+      <div className="bg-white rounded-xl w-full max-w-sm p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">Especialidades</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">{profesional.nombre} · {profesional.tipo}</div>
+          </div>
+          <button onClick={onCerrar} disabled={guardando} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
+        </div>
+        {!lista ? (
+          <div className="text-xs text-slate-500 flex items-center gap-2 py-4 justify-center"><Loader2 size={14} className="animate-spin" /> Cargando especialidades…</div>
+        ) : (
+          <>
+            <label className="text-xs text-slate-600 font-medium block mb-3">
+              Especialidad principal
+              <select value={principal} onChange={(e) => setPrincipal(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white font-normal">
+                <option value="">La del servicio{especialidadServicio ? ` (${especialidadServicio})` : ''}</option>
+                {[...new Set([...(principal ? [principal] : []), ...lista])].filter((e) => e !== especialidadServicio).map((e) => <option key={e} value={e}>{e}</option>)}
+              </select>
+            </label>
+            <div className="text-xs text-slate-600 font-medium">
+              Otras especialidades que hace
+              {otras.length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {otras.map((e) => (
+                    <span key={e} className="inline-flex items-center gap-1 text-[10px] font-medium text-[#4C7C74] bg-[#EBF5F2] border border-[#BFE0D6] rounded-full pl-2 pr-1 py-0.5">
+                      {e}
+                      <button onClick={() => setOtras((prev) => prev.filter((x) => x !== e))} className="hover:text-[#B6522F]" title="Quitar"><X size={11} /></button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <select
+                value=""
+                onChange={(e) => { const v = e.target.value; if (v) setOtras((prev) => (prev.includes(v) ? prev : [...prev, v])); }}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-normal"
+              >
+                <option value="">+ Agregar especialidad…</option>
+                {lista.filter((e) => e !== efectiva && !otras.includes(e)).map((e) => <option key={e} value={e}>{e}</option>)}
+              </select>
+              <div className="text-[10px] font-normal text-slate-400 mt-1">Con más de una, la tabla del profesional muestra la columna Especialidad para elegir a cuál van los cupos de cada bloque.</div>
+            </div>
+          </>
+        )}
+        {error && <div className="mt-2 rounded-lg bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
+        <div className="flex justify-end gap-2 mt-4">
+          <button onClick={onCerrar} disabled={guardando} className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 text-slate-600">Cancelar</button>
+          <button onClick={guardar} disabled={guardando || !lista} style={{ background: '#4C7C74' }} className="text-xs px-3 py-1.5 rounded-lg text-white font-medium disabled:opacity-50 flex items-center gap-1.5">
+            {guardando && <Loader2 size={12} className="animate-spin" />} Guardar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Especialidades de todo el equipo de la agenda en una sola tabla: la principal de cada uno y las
+// otras que hace (ej. Cirugía Adulto: cada cirujano con su subespecialidad).
+function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGuardar, onGuardarRotacion, onCerrar }) {
+  const rotTexto = (r) => (r ? `${r.semanas}|${r.inicio}` : '');
+  const inicial = () => Object.fromEntries(profesionales.map((p) => [p.id, { principal: p.especialidad || '', otras: p.otrasEspecialidades || [], rot: rotTexto(p.rotacion) }]));
+  const [rotTodos, setRotTodos] = useState('6|Lunes');
+  const [valores, setValores] = useState(inicial);
+  const [catalogo, setCatalogo] = useState({}); // tipo -> [especialidades]
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+  const tipos = [...new Set(profesionales.map((p) => p.tipo).filter(Boolean))];
+  useEffect(() => {
+    tipos.forEach((t) => fetchCatalogSpecialties(t)
+      .then((l) => setCatalogo((prev) => ({ ...prev, [t]: (l || []).filter((e) => e !== 'No Aplica') })))
+      .catch(() => setCatalogo((prev) => ({ ...prev, [t]: [] }))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tipos.join('|')]);
+  const cambiados = profesionales.filter((p) => {
+    const v = valores[p.id];
+    return v.principal !== (p.especialidad || '') || v.otras.join('|') !== (p.otrasEspecialidades || []).join('|') || v.rot !== rotTexto(p.rotacion);
+  });
+  const set = (id, cambio) => setValores((prev) => ({ ...prev, [id]: { ...prev[id], ...cambio } }));
+
+  async function guardar() {
+    setGuardando(true);
+    setError('');
+    try {
+      for (const p of cambiados) {
+        const v = valores[p.id];
+        const efectiva = v.principal || especialidadServicio || '';
+        if (v.principal !== (p.especialidad || '') || v.otras.join('|') !== (p.otrasEspecialidades || []).join('|')) {
+          await onGuardar(p.id, { especialidad: v.principal || null, otrasEspecialidades: v.otras.filter((e) => e !== efectiva) }, false);
+        }
+        if (v.rot !== rotTexto(p.rotacion)) {
+          const [semanas, inicio] = v.rot ? v.rot.split('|') : [];
+          await onGuardarRotacion(p.id, v.rot ? { semanas: Number(semanas), inicio } : null, false);
+        }
+      }
+      await onGuardar(null, null, true);
+      onCerrar();
+    } catch (err) {
+      setError(err.message || 'No se pudieron guardar todas las especialidades.');
+      setGuardando(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 flex items-center justify-center z-[80] p-4" style={{ background: 'rgba(30,46,51,0.5)' }} onClick={() => !guardando && onCerrar()}>
+      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="px-4 pt-4 pb-2 flex items-start justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">Especialidades y rotación de turno del equipo</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              La especialidad principal de cada profesional y las otras que hace. En su tabla, cada fila de cupos puede ir a cualquiera de ellas.
+              {especialidadServicio ? ` Vacío = la del servicio (${especialidadServicio}).` : ''}
+            </div>
+          </div>
+          <button onClick={onCerrar} disabled={guardando} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
+        </div>
+        <div className="px-4 overflow-auto pb-3">
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-[#F7F4FD] border border-[#D9CCF2] px-3 py-2 text-[11px] text-slate-600">
+            <span className="font-semibold text-[#6B5CA5]">Rotación de turno:</span>
+            aplicar
+            <select value={rotTodos} onChange={(e) => setRotTodos(e.target.value)} className="border border-slate-300 rounded px-1.5 py-0.5 bg-white">
+              {Array.from({ length: 11 }, (_, i) => i + 2).flatMap((n) => DIAS_SEMANA_ROT.map((d) => <option key={`${n}|${d}`} value={`${n}|${d}`}>{n} semanas, semana 1 bloquea {d}</option>))}
+            </select>
+            <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, rot: rotTodos }])))} className="text-[#6B5CA5] font-medium hover:underline">a todos</button>
+            <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, rot: '' }])))} className="text-slate-500 hover:underline">quitar a todos</button>
+            <span className="text-slate-400">· o elige por profesional en la última columna. El reporte usa el promedio del ciclo.</span>
+          </div>
+          <table className="w-full text-xs">
+            <thead className="text-slate-500 bg-slate-50">
+              <tr>
+                <th className="text-left font-medium px-2 py-1.5">Profesional</th>
+                <th className="text-left font-medium px-2 py-1.5">Especialidad principal</th>
+                <th className="text-left font-medium px-2 py-1.5">Otras especialidades</th>
+                <th className="text-left font-medium px-2 py-1.5">Rotación de turno</th>
+              </tr>
+            </thead>
+            <tbody>
+              {profesionales.map((p) => {
+                const v = valores[p.id];
+                const lista = catalogo[p.tipo] || [];
+                const efectiva = v.principal || especialidadServicio || '';
+                return (
+                  <tr key={p.id} className="border-t border-slate-100 align-top">
+                    <td className="px-2 py-1.5">
+                      <div className="text-slate-700 font-medium">{p.nombre}</div>
+                      <div className="text-[10px] text-slate-400">{p.tipo}</div>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <select value={v.principal} onChange={(e) => set(p.id, { principal: e.target.value })} className="w-full max-w-[260px] rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white">
+                        <option value="">La del servicio{especialidadServicio ? ` (${especialidadServicio})` : ''}</option>
+                        {[...new Set([...(v.principal ? [v.principal] : []), ...lista])].filter((e) => e !== especialidadServicio).map((e) => <option key={e} value={e}>{e}</option>)}
+                      </select>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <div className="flex flex-wrap gap-1 items-center">
+                        {v.otras.map((e) => (
+                          <span key={e} className="inline-flex items-center gap-1 text-[10px] font-medium text-[#4C7C74] bg-[#EBF5F2] border border-[#BFE0D6] rounded-full pl-2 pr-1 py-0.5">
+                            {e}
+                            <button onClick={() => set(p.id, { otras: v.otras.filter((x) => x !== e) })} className="hover:text-[#B6522F]" title="Quitar"><X size={11} /></button>
+                          </span>
+                        ))}
+                        <select
+                          value=""
+                          onChange={(e) => { const x = e.target.value; if (x && !v.otras.includes(x)) set(p.id, { otras: [...v.otras, x] }); }}
+                          className="rounded-lg border border-slate-300 px-2 py-1 text-[11px] bg-white max-w-[180px]"
+                        >
+                          <option value="">+ Agregar…</option>
+                          {lista.filter((e) => e !== efectiva && !v.otras.includes(e)).map((e) => <option key={e} value={e}>{e}</option>)}
+                        </select>
+                      </div>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <select value={v.rot} onChange={(e) => set(p.id, { rot: e.target.value })} className={`rounded-lg border px-2 py-1 text-[11px] bg-white max-w-[200px] ${v.rot ? 'border-[#D9CCF2] text-[#6B5CA5]' : 'border-slate-300'}`}>
+                        <option value="">Sin rotación</option>
+                        {Array.from({ length: 11 }, (_, i) => i + 2).flatMap((n) => DIAS_SEMANA_ROT.map((d) => <option key={`${n}|${d}`} value={`${n}|${d}`}>{n} sem · desde {d}</option>))}
+                      </select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {error && <div className="mt-2 rounded-lg bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
+        </div>
+        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-end gap-2">
+          <button onClick={onCerrar} disabled={guardando} className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 text-slate-600">Cancelar</button>
+          <button onClick={guardar} disabled={guardando || cambiados.length === 0} style={{ background: '#4C7C74' }} className="text-xs px-3 py-1.5 rounded-lg text-white font-medium disabled:opacity-50 flex items-center gap-1.5">
+            {guardando && <Loader2 size={12} className="animate-spin" />} Guardar {cambiados.length || ''} cambio{cambiados.length === 1 ? '' : 's'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Texto inicial de búsqueda a partir del nombre de la agenda (sin "Dr." ni iniciales sueltas).
+function tokensBusquedaNombre(nombre) {
+  return String(nombre || '').replace(/\b(dra?|eu|klg[oa])\.?\s/gi, ' ').split(/\s+/).filter((t) => t.replace(/\W/g, '').length > 1).join(' ');
+}
+
+function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionInicial, tieneTurnoInicial, rutInicial, especialidadInicial, contratoInicial, comisionInicial, otrasInicial = [], especialidadServicio, onConfirmar, onCancelar }) {
+  // Otras especialidades que la persona hace en esta agenda (cada bloque elige a cuál va).
+  const [otras, setOtras] = useState(otrasInicial || []);
   const [contrato, setContrato] = useState(contratoInicial || null);
+  // Comisión de servicio: contrato de otro establecimiento (no está en la Dotación).
+  const [enComision, setEnComision] = useState(!!comisionInicial);
+  const [comisionOrigen, setComisionOrigen] = useState(comisionInicial?.origen || '');
+  const [comisionHoras, setComisionHoras] = useState(comisionInicial?.horas != null ? String(comisionInicial.horas) : '');
+  const [rutManual, setRutManual] = useState('');
   const [contratos, setContratos] = useState(null); // contratos vigentes de la persona vinculada
   const [nombre, setNombre] = useState(nombreInicial || '');
   const [tipo, setTipo] = useState(tipoInicial || TIPOS_PROFESIONAL[0]);
@@ -3076,6 +3449,49 @@ function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionI
           </label>
         )}
 
+        {modoManual && !vinculado && (
+          <label className="text-xs text-slate-600 font-medium block mb-2.5">
+            RUT <span className="font-normal text-slate-400">(opcional, con o sin DV)</span>
+            <input
+              value={rutManual}
+              onChange={(e) => setRutManual(e.target.value)}
+              placeholder="Ej: 12.345.678-9"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:outline-none"
+            />
+          </label>
+        )}
+
+        <div className={`mb-2.5 rounded-lg border px-2.5 py-2 ${enComision ? 'border-[#B45309]/40 bg-[#FFF7ED]' : 'border-slate-200'}`}>
+          <label className="flex items-center gap-2 text-xs text-slate-700 font-medium cursor-pointer">
+            <input type="checkbox" checked={enComision} onChange={(e) => { setEnComision(e.target.checked); if (e.target.checked && !vinculado) setModoManual(true); }} />
+            En comisión de servicio
+          </label>
+          {enComision && (
+            <div className="mt-1.5 space-y-1.5">
+              <div className="text-[10px] text-slate-500">Su contrato es de otro establecimiento: sus horas en comisión se usan como contrato en el resumen ministerial.</div>
+              <label className="block text-[11px] text-slate-600 font-medium">
+                Establecimiento de origen
+                <input
+                  value={comisionOrigen}
+                  onChange={(e) => setComisionOrigen(e.target.value)}
+                  placeholder="Ej: Hospital ..., CESFAM ..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:outline-none bg-white"
+                />
+              </label>
+              <label className="block text-[11px] text-slate-600 font-medium">
+                Horas semanales en comisión
+                <input
+                  value={comisionHoras}
+                  onChange={(e) => setComisionHoras(e.target.value.replace(/[^0-9.,]/g, ''))}
+                  inputMode="decimal"
+                  placeholder="Ej: 22"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm focus:outline-none bg-white"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
         <label className="text-xs text-slate-600 font-medium block mb-2.5">
           Tipo de profesional
           <select value={tipo} onChange={(e) => setTipo(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white">
@@ -3092,6 +3508,32 @@ function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionI
                 .map((e) => <option key={e} value={e}>{e}</option>)}
             </select>
           </label>
+        )}
+        {(especialidadesTipo.length > 0 || otras.length > 0) && (
+          <div className="text-xs text-slate-600 font-medium mb-2.5">
+            Otras especialidades que hace <span className="font-normal text-slate-400">(opcional)</span>
+            {otras.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1">
+                {otras.map((e) => (
+                  <span key={e} className="inline-flex items-center gap-1 text-[10px] font-medium text-[#4C7C74] bg-[#EBF5F2] border border-[#BFE0D6] rounded-full pl-2 pr-1 py-0.5">
+                    {e}
+                    <button onClick={() => setOtras((prev) => prev.filter((x) => x !== e))} className="text-[#4C7C74] hover:text-[#B6522F]" title="Quitar"><X size={11} /></button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <select
+              value=""
+              onChange={(e) => { const v = e.target.value; if (v) setOtras((prev) => (prev.includes(v) ? prev : [...prev, v])); }}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-normal"
+            >
+              <option value="">+ Agregar especialidad…</option>
+              {especialidadesTipo
+                .filter((e) => e !== (especialidad || especialidadServicio) && !otras.includes(e))
+                .map((e) => <option key={e} value={e}>{e}</option>)}
+            </select>
+            <div className="text-[10px] font-normal text-slate-400 mt-0.5">En la tabla aparece la columna Especialidad para elegir a cuál van los cupos de cada bloque.</div>
+          </div>
         )}
         <label className="flex items-center gap-2 text-xs text-slate-600 font-medium py-1 cursor-pointer">
           <input type="checkbox" checked={esBecado} onChange={(e) => setEsBecado(e.target.checked)} />
@@ -3116,7 +3558,13 @@ function ProfesionalDialog({ titulo, nombreInicial, tipoInicial, nivelFormacionI
           onClick={() => {
             if (!nombre.trim()) return;
             const nivelFormacion = esBecado ? `Becado${nivelDetalle.trim() ? ` ${nivelDetalle.trim()}` : ''}` : '';
-            onConfirmar(nombre.trim(), tipo, nivelFormacion, tieneTurno, rut, especialidad || null, rut ? contrato : null);
+            // RUT escrito a mano (sin DV): "12.345.678-9" → "12345678".
+            const rutEscrito = modoManual && !vinculado ? rutManual.trim().replace(/[.\s]/g, '').replace(/-[0-9kK]$/, '').replace(/[^0-9]/g, '') : '';
+            const rutFinal = rut || rutEscrito || null;
+            if (enComision && !rutFinal) { alert('Para una comisión de servicio indica el RUT de la persona.'); return; }
+            const comision = enComision ? { origen: comisionOrigen.trim() || null, horas: Number(comisionHoras.replace(',', '.')) || null } : null;
+            const principal = especialidad || especialidadServicio || null;
+            onConfirmar(nombre.trim(), tipo, nivelFormacion, tieneTurno, rutFinal, especialidad || null, rut ? contrato : null, comision, otras.filter((e) => e && e !== principal));
           }}
           style={{ background: '#4C7C74' }}
           className="w-full text-white text-sm font-medium py-2 rounded-lg mt-3"
@@ -3244,9 +3692,188 @@ const CACHE_CATALOGO = new Map();
 const LEY_15076 = 'LEY 15.076';
 const esLey15076 = (b) => /15\.?076/.test(b?.ley || '');
 
-function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, soloLectura, onAgregarFila, onEditarFila, onEliminarFila, onLimpiar, onEliminarProfesional }) {
+// Rotación de turno (misma lógica que server/lib/rotacion.js): en un ciclo de N semanas, la semana 1
+// el turno bloquea `inicio` y cada semana siguiente el día anterior. Las actividades de jornada de
+// ese día no se hacen esa semana; vale el promedio del ciclo.
+const DIAS_SEMANA_ROT = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+function diasBloqueadosRotacion(rot) {
+  if (!rot) return [];
+  const i0 = DIAS_SEMANA_ROT.indexOf(rot.inicio);
+  return Array.from({ length: rot.semanas }, (_, k) => DIAS_SEMANA_ROT[(((i0 - k) % 7) + 7) % 7]);
+}
+function factorRotacion(rot, dia) {
+  if (!rot) return 1;
+  return (rot.semanas - diasBloqueadosRotacion(rot).filter((d) => d === dia).length) / rot.semanas;
+}
+const esBloqueDeTurno = (b) => b.esTurno || esLey15076(b);
+
+// Panel de rotación de turno de un profesional: configuración y simulación del ciclo.
+function RotacionTurnoPanel({ profesional, bloques, puedeEditar, onGuardar }) {
+  const rot = profesional.rotacion || null;
+  const [editando, setEditando] = useState(false);
+  const [semanas, setSemanas] = useState(rot?.semanas || 6);
+  const [inicio, setInicio] = useState(rot?.inicio || 'Lunes');
+  const [guardando, setGuardando] = useState(false);
+  const [abierto, setAbierto] = useState(true);
+  const jornada = bloques.filter((b) => !esBloqueDeTurno(b));
+  const tieneTurno = profesional.tieneTurno || profesional.esSoloTurno || bloques.some(esBloqueDeTurno);
+  if (!rot && !puedeEditar) return null;
+  if (!rot && !tieneTurno && !editando) return null;
+  const fmt = (h) => (Math.round(h * 10) / 10).toLocaleString('es-CL');
+  const cuposDe = (b) => (b.tieneRendimiento ? Math.round((b.rendimiento || 0) * (b.duracionMin / 60)) : 0);
+  const horasSemanaNominal = jornada.reduce((s, b) => s + b.duracionMin / 60, 0);
+
+  async function guardar(valor) {
+    setGuardando(true);
+    try {
+      await onGuardar(valor);
+      setEditando(false);
+    } catch (err) {
+      alert(err.message || 'No se pudo guardar la rotación.');
+    } finally {
+      setGuardando(false);
+    }
+  }
+
+  const config = (
+    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+      Ciclo de
+      <select value={semanas} onChange={(e) => setSemanas(Number(e.target.value))} className="border border-slate-300 rounded px-1.5 py-0.5 bg-white">
+        {Array.from({ length: 11 }, (_, i) => i + 2).map((n) => <option key={n} value={n}>{n}</option>)}
+      </select>
+      semanas · la semana 1 el turno bloquea el
+      <select value={inicio} onChange={(e) => setInicio(e.target.value)} className="border border-slate-300 rounded px-1.5 py-0.5 bg-white">
+        {DIAS_SEMANA_ROT.map((d) => <option key={d} value={d}>{d}</option>)}
+      </select>
+      y cada semana siguiente el día anterior.
+      <button onClick={() => guardar({ semanas, inicio })} disabled={guardando} style={{ background: '#4C7C74' }} className="text-white rounded px-2 py-0.5 font-medium disabled:opacity-50">Guardar</button>
+      {rot && <button onClick={() => guardar(null)} disabled={guardando} className="text-[#B6522F] hover:underline">Quitar rotación</button>}
+      <button onClick={() => setEditando(false)} disabled={guardando} className="text-slate-500 hover:underline">Cancelar</button>
+      {guardando && <Loader2 size={12} className="animate-spin" />}
+    </div>
+  );
+
+  if (!rot) {
+    return (
+      <div className="mb-2.5 rounded-lg border border-dashed border-slate-300 px-3 py-2">
+        {editando ? config : (
+          <button onClick={() => setEditando(true)} className="text-[11px] text-[#4C7C74] hover:underline">
+            Configurar rotación de turno (el turno bloquea un día distinto cada semana)
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const bloqueados = diasBloqueadosRotacion(rot);
+  const semanasCiclo = bloqueados.map((dia, k) => {
+    const hechas = jornada.filter((b) => b.dia !== dia);
+    return { n: k + 1, dia, horas: hechas.reduce((s, b) => s + b.duracionMin / 60, 0), cupos: hechas.reduce((s, b) => s + cuposDe(b), 0) };
+  });
+  const promedio = semanasCiclo.reduce((s, w) => s + w.horas, 0) / rot.semanas;
+  const cuposNominal = jornada.reduce((s, b) => s + cuposDe(b), 0);
+  const cuposPromedio = semanasCiclo.reduce((s, w) => s + w.cupos, 0) / rot.semanas;
+  // Por actividad: horas y cupos de la agenda semanal vs. promedio del ciclo.
+  const porActividad = new Map();
+  for (const b of jornada) {
+    const k = `${b.proceso || ''}|${b.actividad || '(sin prestación)'}`;
+    const a = porActividad.get(k) || { actividad: b.actividad || '(sin prestación)', proceso: b.proceso || '', h: 0, hProm: 0, c: 0, cProm: 0 };
+    const f = factorRotacion(rot, b.dia);
+    a.h += b.duracionMin / 60; a.hProm += (b.duracionMin / 60) * f; a.c += cuposDe(b); a.cProm += cuposDe(b) * f;
+    porActividad.set(k, a);
+  }
+  const actividades = [...porActividad.values()].sort((x, y) => y.hProm - x.hProm);
+
+  return (
+    <div className="mb-2.5 rounded-lg border border-[#D9CCF2] bg-[#F7F4FD] px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        <span className="font-semibold text-[#6B5CA5]">Rotación de turno</span>
+        <span className="text-slate-600">
+          ciclo de {rot.semanas} semanas · agenda semanal <b>{fmt(horasSemanaNominal)} h</b> → promedio real <b className="text-[#6B5CA5]">{fmt(promedio)} h/semana</b>
+          {cuposNominal > 0 && <> · cupos {cuposNominal} → <b className="text-[#6B5CA5]">{fmt(cuposPromedio)}</b>/semana</>}
+        </span>
+        <button onClick={() => setAbierto((v) => !v)} className="text-[#6B5CA5] hover:underline">{abierto ? 'Ocultar detalle' : 'Ver detalle'}</button>
+        {puedeEditar && !editando && <button onClick={() => { setSemanas(rot.semanas); setInicio(rot.inicio); setEditando(true); }} className="text-[#6B5CA5] hover:underline">Cambiar</button>}
+      </div>
+      {editando && <div className="mt-2">{config}</div>}
+      {abierto && (
+        <div className="mt-2 grid gap-3 lg:grid-cols-[auto_1fr]">
+          <table className="text-[11px] bg-white rounded border border-slate-200 self-start">
+            <thead className="text-slate-500 bg-slate-50"><tr><th className="px-2 py-1 text-left font-medium">Semana</th><th className="px-2 py-1 text-left font-medium">Bloquea</th><th className="px-2 py-1 text-right font-medium">Horas</th><th className="px-2 py-1 text-right font-medium">Cupos</th></tr></thead>
+            <tbody>
+              {semanasCiclo.map((w) => (
+                <tr key={w.n} className="border-t border-slate-100">
+                  <td className="px-2 py-0.5">{w.n}</td><td className="px-2 py-0.5">{w.dia}</td>
+                  <td className="px-2 py-0.5 text-right">{fmt(w.horas)}</td><td className="px-2 py-0.5 text-right">{w.cupos}</td>
+                </tr>
+              ))}
+              <tr className="border-t border-slate-200 font-semibold text-[#6B5CA5]"><td className="px-2 py-0.5" colSpan={2}>Promedio</td><td className="px-2 py-0.5 text-right">{fmt(promedio)}</td><td className="px-2 py-0.5 text-right">{fmt(cuposPromedio)}</td></tr>
+            </tbody>
+          </table>
+          <table className="text-[11px] bg-white rounded border border-slate-200 self-start w-full">
+            <thead className="text-slate-500 bg-slate-50">
+              <tr>
+                <th className="px-2 py-1 text-left font-medium">Actividad</th>
+                <th className="px-2 py-1 text-right font-medium">h/sem agenda</th>
+                <th className="px-2 py-1 text-right font-medium">h/sem promedio</th>
+                <th className="px-2 py-1 text-right font-medium">% del tiempo</th>
+                <th className="px-2 py-1 text-right font-medium">Cupos promedio</th>
+              </tr>
+            </thead>
+            <tbody>
+              {actividades.map((a) => (
+                <tr key={`${a.proceso}|${a.actividad}`} className="border-t border-slate-100">
+                  <td className="px-2 py-0.5" style={{ color: a.proceso ? COLOR_PROCESO[a.proceso] : undefined }}>{a.actividad}</td>
+                  <td className="px-2 py-0.5 text-right">{fmt(a.h)}</td>
+                  <td className="px-2 py-0.5 text-right font-medium">{fmt(a.hProm)}</td>
+                  <td className="px-2 py-0.5 text-right">{promedio > 0 ? `${fmt((a.hProm / promedio) * 100)}%` : '—'}</td>
+                  <td className="px-2 py-0.5 text-right">{a.c ? fmt(a.cProm) : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="lg:col-span-2 text-[10px] text-slate-500">
+            El resumen ministerial y la nómina de RRHH usan el promedio del ciclo (no la agenda semanal) para las horas y cupos de jornada de este profesional. Las actividades de turno (Ley 15.076) no se descuentan.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TablaAgendaProfesional({ onGuardarRotacion, puedeEditarEsp = false, onEditarEspecialidades, onCambiarEspecialidadBloque, onCambiarPrincipal, profesional, especialidad, servicio, bloques, soloLectura, onAgregarFila, onEditarFila, onEliminarFila, onLimpiar, onEliminarProfesional }) {
   const conLey = /M[EÉ]DICO/i.test(profesional?.tipo || '');
-  const nCols = (soloLectura ? 10 : 11) + (conLey ? 1 : 0);
+  // Varias especialidades: la principal y las otras que hace; cada bloque dice a cuál corresponde.
+  // Las del profesional (principal + otras) y las que ya usan sus bloques.
+  const especialidadesProf = [...new Set([especialidad, ...(profesional?.otrasEspecialidades || []), ...bloques.map((b) => b.especialidad)].filter(Boolean))];
+  // Catálogo completo de especialidades de su profesión: cualquier fila puede ir a otra.
+  const [catalogoEsp, setCatalogoEsp] = useState([]);
+  const [guardandoEsp, setGuardandoEsp] = useState(false);
+  useEffect(() => {
+    if (!puedeEditarEsp) return undefined;
+    let cancelado = false;
+    fetchCatalogSpecialties(profesional.tipo)
+      .then((l) => { if (!cancelado) setCatalogoEsp((l || []).filter((e) => e !== 'No Aplica')); })
+      .catch(() => {});
+    return () => { cancelado = true; };
+  }, [profesional.tipo, puedeEditarEsp]);
+  const opcionesEspFila = (b) => (
+    <>
+      <optgroup label="De este profesional">
+        {especialidadesProf.concat(espDe(b) && !especialidadesProf.includes(espDe(b)) ? [espDe(b)] : []).map((esp) => <option key={esp} value={esp}>{esp}</option>)}
+      </optgroup>
+      {catalogoEsp.some((e) => !especialidadesProf.includes(e)) && (
+        <optgroup label="Otra especialidad">
+          {catalogoEsp.filter((e) => !especialidadesProf.includes(e)).map((esp) => <option key={esp} value={esp}>{esp}</option>)}
+        </optgroup>
+      )}
+    </>
+  );
+  const espDe = (b) => b.especialidad || especialidad || '';
+  // La columna se ve siempre: cada fila (cupos) dice a qué especialidad corresponde.
+  const conEsp = true;
+  const nCols = (soloLectura ? 10 : 11) + (conLey ? 1 : 0) + (conEsp ? 1 : 0);
+  const [filtroEsp, setFiltroEsp] = useState('todos');
   const [filtroDia, setFiltroDia] = useState('todos');
   const [filtroProceso, setFiltroProceso] = useState('todos');
   const [filtroPrestacion, setFiltroPrestacion] = useState('todos');
@@ -3259,11 +3886,12 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
   const prestacionesPresentes = Array.from(new Set(bloques.map((b) => b.actividad).filter(Boolean))).sort();
   const boxesPresentes = Array.from(new Set(bloques.map((b) => b.box).filter(Boolean))).sort();
   const topes = detectarTopes(bloques);
-  const filtroActivo = filtroDia !== 'todos' || filtroProceso !== 'todos' || filtroPrestacion !== 'todos' || filtroBox !== 'todos' || busqueda.trim() !== '' || soloTopes;
+  const filtroActivo = filtroEsp !== 'todos' || filtroDia !== 'todos' || filtroProceso !== 'todos' || filtroPrestacion !== 'todos' || filtroBox !== 'todos' || busqueda.trim() !== '' || soloTopes;
 
   const filas = bloques
     .slice()
     .sort((a, b) => DIAS.indexOf(a.dia) - DIAS.indexOf(b.dia) || a.inicioMin - b.inicioMin)
+    .filter((b) => filtroEsp === 'todos' || espDe(b) === filtroEsp)
     .filter((b) => filtroDia === 'todos' || b.dia === filtroDia)
     .filter((b) => filtroProceso === 'todos' || b.proceso === filtroProceso)
     .filter((b) => filtroPrestacion === 'todos' || b.actividad === filtroPrestacion)
@@ -3301,7 +3929,7 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
   useEffect(() => {
     let cancelled = false;
     async function loadCatalog() {
-      const clave = `${profesional.tipo}|${servicio}|${especialidad}`;
+      const clave = `${profesional.tipo}|${servicio}|${especialidadesProf.join('+')}`;
       // Catálogo ya cargado antes para este tipo/servicio/especialidad: se muestra al instante.
       if (CACHE_CATALOGO.has(clave)) {
         setOpciones(CACHE_CATALOGO.get(clave));
@@ -3314,11 +3942,19 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
         let response = null;
         for (let intento = 0; intento < 4 && !cancelled; intento++) {
           try {
-            response = await fetchCatalogActivities({
+            // Una consulta por especialidad del profesional; se juntan sin repetir.
+            const respuestas = await Promise.all((especialidadesProf.length ? especialidadesProf : [especialidad]).map((esp) => fetchCatalogActivities({
               profession: profesional.tipo,
               serviceName: servicio,
-              specialty: especialidad,
-            });
+              specialty: esp,
+            })));
+            const vistos = new Set();
+            response = { items: respuestas.flatMap((r) => r.items || []).filter((i) => {
+              const k = `${i.process}|${i.activity}`;
+              if (vistos.has(k)) return false;
+              vistos.add(k);
+              return true;
+            }) };
             break;
           } catch (error) {
             if (intento === 3) throw error;
@@ -3349,7 +3985,20 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
     return () => {
       cancelled = true;
     };
-  }, [profesional.tipo, especialidad, servicio]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profesional.tipo, especialidadesProf.join('+'), servicio]);
+
+  // Cupos y horas por especialidad (cuando hace más de una).
+  const resumenEsp = conEsp ? especialidadesProf.concat(bloques.map(espDe).filter((e) => e && !especialidadesProf.includes(e)))
+    .filter((e, i, arr) => arr.indexOf(e) === i)
+    .map((esp) => {
+      const bs = bloques.filter((b) => !b.esTurno && espDe(b) === esp);
+      return {
+        esp,
+        horas: bs.reduce((s, b) => s + b.duracionMin / 60, 0),
+        cupos: bs.reduce((s, b) => s + (b.tieneRendimiento ? Math.round((b.rendimiento || 0) * (b.duracionMin / 60)) : 0), 0),
+      };
+    }) : [];
 
   function handleMouseMove(e) {
     if (soloLectura) return;
@@ -3381,6 +4030,33 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
         <div>
           <div className="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
             {profesional.nombre} <span className="text-xs font-normal text-slate-400">· {profesional.tipo || 'Sin tipo'}</span>
+            {puedeEditarEsp ? (
+              // Especialidad propia del profesional: se edita aquí mismo y se guarda al elegir.
+              <select
+                value={profesional.especialidad || ''}
+                disabled={guardandoEsp}
+                onChange={async (e) => {
+                  setGuardandoEsp(true);
+                  try { await onCambiarPrincipal?.(e.target.value || null); } catch (err) { alert(err.message || 'No se pudo cambiar la especialidad.'); } finally { setGuardandoEsp(false); }
+                }}
+                title="Especialidad de este profesional"
+                className={`text-[11px] font-medium rounded-full border px-2 py-0.5 max-w-[320px] ${profesional.especialidad ? 'text-[#4C7C74] bg-[#EBF5F2] border-[#BFE0D6]' : 'text-[#B6522F] bg-[#FBEEE8] border-[#F2C9B8]'}`}
+              >
+                <option value="">Sin asignar{especialidad ? ` (usa ${especialidad})` : ''}</option>
+                {[...new Set([...(profesional.especialidad ? [profesional.especialidad] : []), ...catalogoEsp])].map((e) => <option key={e} value={e}>{e}</option>)}
+              </select>
+            ) : (
+              <span className="text-[10px] font-medium text-[#4C7C74] bg-[#EBF5F2] border border-[#BFE0D6] px-2 py-0.5 rounded-full">{especialidad || 'Sin especialidad'}</span>
+            )}
+            {(profesional.otrasEspecialidades || []).map((e) => (
+              <span key={e} className="text-[10px] font-medium text-[#4C7C74] bg-white border border-[#BFE0D6] px-2 py-0.5 rounded-full">+ {e}</span>
+            ))}
+            {guardandoEsp && <Loader2 size={12} className="animate-spin text-slate-400" />}
+            {puedeEditarEsp && (
+              <button onClick={onEditarEspecialidades} className="text-[11px] font-normal text-[#4C7C74] hover:underline">
+                {(profesional.otrasEspecialidades || []).length ? 'Editar otras especialidades' : '+ Otra especialidad'}
+              </button>
+            )}
             {soloLectura ? (
               <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">Solo lectura</span>
             ) : (
@@ -3406,7 +4082,30 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
         )}
       </div>
 
+      {resumenEsp.length > 1 && (
+        <div className="mb-2.5 flex flex-wrap items-stretch gap-1.5">
+          <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide self-center mr-1">Por especialidad</div>
+          {resumenEsp.map((r) => (
+            <button
+              key={r.esp}
+              onClick={() => setFiltroEsp((actual) => (actual === r.esp ? 'todos' : r.esp))}
+              title="Clic para ver solo los bloques de esta especialidad"
+              className={`rounded-lg border px-2 py-1 text-left ${filtroEsp === r.esp ? 'border-[#4C7C74] bg-[#EBF5F2]' : 'border-slate-200 bg-white hover:bg-slate-50'}`}
+            >
+              <div className="text-[10px] text-slate-500 max-w-[220px] truncate">{r.esp}</div>
+              <div className="text-xs font-semibold text-slate-800">{fmtH(r.horas)} · {r.cupos} cupos</div>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-2 mb-2.5">
+        {resumenEsp.length > 1 && (
+          <select value={filtroEsp} onChange={(e) => setFiltroEsp(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2 py-1.5 bg-white max-w-[220px]">
+            <option value="todos">Todas las especialidades</option>
+            {resumenEsp.map((r) => <option key={r.esp} value={r.esp}>{r.esp}</option>)}
+          </select>
+        )}
         <select value={filtroDia} onChange={(e) => setFiltroDia(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
           <option value="todos">Todos los días</option>
           {diasPresentes.map((d) => <option key={d} value={d}>{d}</option>)}
@@ -3432,7 +4131,7 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
         />
         {filtroActivo && (
           <button
-            onClick={() => { setFiltroDia('todos'); setFiltroProceso('todos'); setFiltroPrestacion('todos'); setFiltroBox('todos'); setBusqueda(''); setSoloTopes(false); }}
+            onClick={() => { setFiltroEsp('todos'); setFiltroDia('todos'); setFiltroProceso('todos'); setFiltroPrestacion('todos'); setFiltroBox('todos'); setBusqueda(''); setSoloTopes(false); }}
             className="text-xs text-[#4C7C74] hover:underline"
           >
             Limpiar filtros
@@ -3469,6 +4168,8 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
         </div>
       )}
 
+      <RotacionTurnoPanel profesional={profesional} bloques={bloques} puedeEditar={puedeEditarEsp} onGuardar={onGuardarRotacion} />
+
       {topes.size > 0 && (
         <div className="mb-2.5 rounded-lg border border-[#F2C4C4] bg-[#FDECEC] px-3 py-2 text-[11px] text-[#9B2C2C] flex items-center justify-between gap-2 flex-wrap">
           <span className="flex items-center gap-1.5">
@@ -3489,6 +4190,7 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                 <th className="text-left px-2.5 py-2 font-medium">Día</th>
                 <th className="text-left px-2.5 py-2 font-medium">Hora inicio</th>
                 <th className="text-left px-2.5 py-2 font-medium">Hora término</th>
+                {conEsp && <th className="text-left px-2.5 py-2 font-medium" title="Especialidad a la que corresponden estos cupos u horas">Especialidad</th>}
                 <th className="text-left px-2.5 py-2 font-medium min-w-[200px]">Prestación</th>
                 <th className="text-left px-2.5 py-2 font-medium hidden xl:table-cell">Proceso</th>
                 <th className="text-left px-2.5 py-2 font-medium hidden lg:table-cell">Box</th>
@@ -3535,6 +4237,18 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                       <td className="px-2.5 py-1.5 text-slate-600"><span className="inline-flex items-center gap-1">{avisoTope}{b.dia}</span></td>
                       <td className="px-2.5 py-1.5 text-slate-600">{hhmmDesdeMin(b.inicioMin)}</td>
                       <td className="px-2.5 py-1.5 text-slate-600">{horaFinTexto(b.inicioMin, b.duracionMin)}</td>
+                      {conEsp && (puedeEditarEsp && !b.esTurno ? (
+                        <td className="px-1 py-1">
+                          <select
+                            value={espDe(b)}
+                            onChange={(e) => onCambiarEspecialidadBloque?.(b.id, e.target.value === especialidad ? null : e.target.value)}
+                            title={espDe(b)}
+                            className="text-[11px] bg-transparent focus:outline-none focus:bg-white rounded px-1 py-1 w-full max-w-[180px] text-slate-600"
+                          >
+                            {opcionesEspFila(b)}
+                          </select>
+                        </td>
+                      ) : <td className="px-2.5 py-1.5 text-slate-600 text-[11px] max-w-[180px] truncate" title={espDe(b)}>{b.esTurno ? '—' : espDe(b)}</td>)}
                       <td className="px-2.5 py-1.5 min-w-[200px]" style={{ color: b.proceso ? COLOR_PROCESO[b.proceso] : '#94a3b8' }}>{b.actividad || '—'}</td>
                       <td className="px-2.5 py-1.5 text-slate-600 hidden xl:table-cell">{b.proceso || '—'}</td>
                       <td className="px-2.5 py-1.5 text-slate-600 hidden lg:table-cell">{b.box || '—'}</td>
@@ -3592,6 +4306,21 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                         )}
                       </div>
                     </td>
+                    {conEsp && (
+                      <td className="px-1 py-1">
+                        {b.esTurno ? <div className="text-xs text-slate-300 px-1 py-1">—</div> : (
+                          <select
+                            value={espDe(b)}
+                            // La principal se guarda como null (sigue a la del profesional si cambia).
+                            onChange={(e) => onEditarFila(b.id, { especialidad: e.target.value === especialidad ? null : e.target.value })}
+                            title={espDe(b)}
+                            className="text-[11px] bg-transparent focus:outline-none focus:bg-white rounded px-1 py-1 w-full max-w-[180px]"
+                          >
+                            {opcionesEspFila(b)}
+                          </select>
+                        )}
+                      </td>
+                    )}
                     <td className="px-1 py-1">
                       <select
                         value={b.proceso && b.actividad ? `${b.proceso}|||${b.actividad}` : ''}
@@ -3601,10 +4330,10 @@ function TablaAgendaProfesional({ profesional, especialidad, servicio, bloques, 
                           const item = opciones.find((o) => o.proceso === proceso && o.actividad === actividad);
                           let sugerido = null;
                           try {
-                            const ref = await fetchReferencePerformance({ activity: actividad, serviceName: servicio, specialty: especialidad, process: proceso });
+                            const ref = await fetchReferencePerformance({ activity: actividad, serviceName: servicio, specialty: espDe(b), process: proceso });
                             sugerido = ref.suggestion;
                           } catch (_error) {
-                            sugerido = rendimientoSugeridoMinsal(profesional.tipo, especialidad, actividad);
+                            sugerido = rendimientoSugeridoMinsal(profesional.tipo, espDe(b), actividad);
                           }
                           onEditarFila(b.id, {
                             proceso, actividad,
@@ -5137,7 +5866,7 @@ function agendaDelReferente(agenda, role) {
   return role === 'referente_programacion' && !!agenda?.sinJefeAsignado && ['borrador', 'rechazada'].includes(agenda.estado);
 }
 
-function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente = false, esNueva, especialidad, servicioId, agendaId, vigenciaDesde, vigenciaHasta, profesionales, bloques, cnePct, atenciones, onEditarCne, onEditarAtenciones, onDescartar, onGuardarBorrador, onCerrar, onEnviar, onAgregarProfesional, onEliminarProfesional, onRenombrarProfesional, onLimpiarProfesional, onAgregarBloque, onAgregarTurno, onEditarBloque, onEliminarBloque }) {
+function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, onGuardarEspecialidades, onEspecialidadBloque, puedeVincularRut = false, onVincularRut, titulo, subtitulo, estado, role, gestionaReferente = false, esNueva, especialidad, servicioId, agendaId, vigenciaDesde, vigenciaHasta, profesionales, bloques, cnePct, atenciones, onEditarCne, onEditarAtenciones, onDescartar, onGuardarBorrador, onCerrar, onEnviar, onAgregarProfesional, onEliminarProfesional, onRenombrarProfesional, onLimpiarProfesional, onAgregarBloque, onAgregarTurno, onEditarBloque, onEliminarBloque }) {
   const [activoId, setActivoId] = useState(profesionales[0]?.id || null);
   const [dialogo, setDialogo] = useState(null);
   const [soloBecados, setSoloBecados] = useState(false);
@@ -5292,6 +6021,14 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente
             </button>
           )}
           <div className="px-3 pt-2 pb-1.5 text-[10px] font-semibold text-slate-400 uppercase tracking-wide border-t border-slate-100 mt-1">Profesionales</div>
+          {(puedeEspecialidades || !soloLectura) && profesionales.length > 0 && (
+            <button
+              onClick={() => setDialogo({ tipo: 'equipoEspecialidades' })}
+              className="w-full text-left px-3 pb-2 text-[11px] text-[#4C7C74] font-medium hover:underline"
+            >
+              Especialidades y rotación del equipo
+            </button>
+          )}
           {hayBecados && (
             <label className="flex items-center gap-1.5 px-3 pb-1.5 text-[10px] text-slate-500 cursor-pointer">
               <input type="checkbox" checked={soloBecados} onChange={(e) => setSoloBecados(e.target.checked)} />
@@ -5318,15 +6055,28 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente
                 </div>
                 <div className="text-[10px] text-slate-400">
                   {p.tipo || 'Sin tipo'}
-                  {p.especialidad && p.especialidad !== especialidad && <span className="text-[#4C7C74]"> · {p.especialidad}</span>}
+                  {p.especialidad && <span className="text-[#4C7C74]" title={p.especialidad}> · {p.especialidad}</span>}
+                  {p.otrasEspecialidades?.length > 0 && (
+                    <span className="text-[#4C7C74]" title={`También: ${p.otrasEspecialidades.join(', ')}`}> · +{p.otrasEspecialidades.length} especialidad{p.otrasEspecialidades.length === 1 ? '' : 'es'}</span>
+                  )}
+                  {p.comision && <span className="text-[#B45309] font-medium" title={`Comisión de servicio${p.comision.origen ? ` desde ${p.comision.origen}` : ''}${p.comision.horas ? ` · ${p.comision.horas} h semanales` : ''}`}> · En comisión</span>}
                   {topesPorProfesional.has(p.id) && (
                     <span className="text-[#DC2626] font-semibold"> · {topesPorProfesional.get(p.id)} superpuestos</span>
                   )}
                 </div>
               </button>
+              {(puedeVincularRut || !soloLectura) && (
+                <button
+                  onClick={() => setDialogo({ tipo: 'vincularRut', profesional: p })}
+                  className={`pr-1.5 ${p.rut ? 'text-slate-300 hover:text-[#4C7C74]' : 'text-[#B6522F] hover:text-[#4C7C74]'}`}
+                  title={p.rut ? `Vinculado a RRHH (RUT ${p.rut}) — cambiar` : 'Sin RUT: asociar a la nómina de RRHH'}
+                >
+                  <IdCard size={12} />
+                </button>
+              )}
               {!soloLectura && (
                 <button
-                  onClick={() => setDialogo({ tipo: 'editar', profesionalId: p.id, nombreInicial: p.nombre, tipoInicial: p.tipo, nivelFormacionInicial: p.nivelFormacion, tieneTurnoInicial: p.tieneTurno, rutInicial: p.rut, especialidadInicial: p.especialidad, contratoInicial: p.contrato })}
+                  onClick={() => setDialogo({ tipo: 'editar', profesionalId: p.id, nombreInicial: p.nombre, tipoInicial: p.tipo, nivelFormacionInicial: p.nivelFormacion, tieneTurnoInicial: p.tieneTurno, rutInicial: p.rut, especialidadInicial: p.especialidad, contratoInicial: p.contrato, comisionInicial: p.comision, otrasInicial: p.otrasEspecialidades || [] })}
                   className="pr-2 text-slate-400 hover:text-[#4C7C74]"
                   title="Editar"
                 >
@@ -5378,6 +6128,11 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente
             <div className="flex flex-col 2xl:flex-row gap-5 items-stretch 2xl:items-start">
               <div className="flex-1 min-w-0">
                 <TablaAgendaProfesional
+                  puedeEditarEsp={puedeEspecialidades || !soloLectura}
+                  onEditarEspecialidades={() => setDialogo({ tipo: 'especialidades', profesional })}
+                  onCambiarPrincipal={(esp) => onGuardarEspecialidades(profesional.id, { especialidad: esp })}
+                  onGuardarRotacion={(rot) => onGuardarRotacion(profesional.id, rot)}
+                  onCambiarEspecialidadBloque={(bloqueId, esp) => onEspecialidadBloque(bloqueId, esp).catch((err) => alert(err.message || 'No se pudo cambiar la especialidad.'))}
                   profesional={profesional}
                   especialidad={profesional.especialidad || especialidad}
                   servicio={titulo}
@@ -5401,8 +6156,8 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente
           titulo="Nuevo profesional"
           especialidadServicio={especialidad}
           onCancelar={() => setDialogo(null)}
-          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => {
-            const nuevoId = await onAgregarProfesional(nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato);
+          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato, comision, otrasEspecialidades) => {
+            const nuevoId = await onAgregarProfesional(nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato, comision, otrasEspecialidades);
             setActivoId(nuevoId);
             setDialogo(null);
           }}
@@ -5418,12 +6173,38 @@ function EditorProgramacion({ titulo, subtitulo, estado, role, gestionaReferente
           rutInicial={dialogo.rutInicial}
           especialidadInicial={dialogo.especialidadInicial}
           contratoInicial={dialogo.contratoInicial}
+          comisionInicial={dialogo.comisionInicial}
+          otrasInicial={dialogo.otrasInicial}
           especialidadServicio={especialidad}
           onCancelar={() => setDialogo(null)}
-          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => {
-            await onRenombrarProfesional(dialogo.profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato);
+          onConfirmar={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato, comision, otrasEspecialidades) => {
+            await onRenombrarProfesional(dialogo.profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato, comision, otrasEspecialidades);
             setDialogo(null);
           }}
+        />
+      )}
+      {dialogo?.tipo === 'equipoEspecialidades' && (
+        <EquipoEspecialidadesDialog
+          profesionales={profesionales}
+          especialidadServicio={especialidad}
+          onCerrar={() => setDialogo(null)}
+          onGuardar={(id, datos, fin) => (fin ? onGuardarEspecialidades(null, null, true) : onGuardarEspecialidades(id, datos, false))}
+          onGuardarRotacion={(id, rot) => onGuardarRotacion(id, rot, false)}
+        />
+      )}
+      {dialogo?.tipo === 'especialidades' && (
+        <EspecialidadesDialog
+          profesional={dialogo.profesional}
+          especialidadServicio={especialidad}
+          onCerrar={() => setDialogo(null)}
+          onGuardar={(datos) => onGuardarEspecialidades(dialogo.profesional.id, datos)}
+        />
+      )}
+      {dialogo?.tipo === 'vincularRut' && (
+        <VincularRutDialog
+          profesional={dialogo.profesional}
+          onCerrar={() => setDialogo(null)}
+          onGuardar={(datos) => onVincularRut(dialogo.profesional.id, datos)}
         />
       )}
       {dialogo?.tipo === 'limpiar' && (
@@ -7110,7 +7891,141 @@ function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar 
   );
 }
 
-function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar, agendas = [], puedeAgregarAAgenda = false, onAgregarAAgenda }) {
+// Profesionales de agenda sin RUT del periodo: se cruzan por nombre con la Dotación. Un solo
+// candidato viene marcado; con varios se elige a mano; sin candidatos solo se informa (se corrige
+// en la agenda, editando al profesional).
+function VincularPorNombreDialog({ periodo, onCerrar, onGuardado }) {
+  const [items, setItems] = useState(null);
+  const [elegidos, setElegidos] = useState({}); // id -> rut ('' = no vincular)
+  const [error, setError] = useState('');
+  const [guardando, setGuardando] = useState(false);
+  const [resultado, setResultado] = useState('');
+
+  useEffect(() => {
+    fetchVinculosPorNombre(periodo)
+      .then((d) => {
+        setItems(d.items || []);
+        setElegidos(Object.fromEntries((d.items || []).filter((i) => i.candidatos.length === 1).map((i) => [i.id, i.candidatos[0].rut])));
+      })
+      .catch((err) => setError(err.message || 'No se pudo cruzar con la Dotación.'));
+  }, [periodo]);
+
+  const unicos = (items || []).filter((i) => i.candidatos.length === 1);
+  const varios = (items || []).filter((i) => i.candidatos.length > 1);
+  const ninguno = (items || []).filter((i) => i.candidatos.length === 0);
+  const aGuardar = Object.entries(elegidos).filter(([, rut]) => rut).map(([id, rut]) => ({ id, rut }));
+  const fmtRut = (c) => `${Number(c.rut).toLocaleString('es-CL')}${c.dv ? `-${c.dv}` : ''}`;
+
+  async function guardar() {
+    setGuardando(true);
+    setError('');
+    try {
+      const r = await guardarVinculosPorNombre(aGuardar);
+      setResultado(`Se guardó el RUT de ${r.guardados} profesional${r.guardados === 1 ? '' : 'es'}.${r.omitidos ? ` ${r.omitidos} no se guardaron (ya tenían RUT o el RUT no está en la Dotación).` : ''}`);
+      onGuardado?.();
+    } catch (err) {
+      setError(err.message || 'No se pudieron guardar los RUT.');
+    } finally {
+      setGuardando(false);
+    }
+  }
+
+  const fila = (i, contenido) => (
+    <div key={i.id} className="px-3 py-2 text-xs flex items-start gap-3">
+      <div className="w-56 shrink-0">
+        <div className="font-medium text-slate-700">{i.nombre}</div>
+        <div className="text-[10px] text-slate-400">{i.servicio}{i.tipo ? ` · ${i.tipo}` : ''}</div>
+      </div>
+      <div className="flex-1 min-w-0">{contenido}</div>
+    </div>
+  );
+  const detalle = (c) => [c.planta, c.cargo, c.unidad].filter(Boolean).join(' · ');
+
+  return (
+    <div className="fixed inset-0 flex items-center justify-center z-[80] p-4" style={{ background: 'rgba(30,46,51,0.5)' }} onClick={() => !guardando && onCerrar()}>
+      <div className="bg-white rounded-xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="px-4 pt-4 pb-2 flex items-start justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">Vincular RUT por nombre — agendas {periodo}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Profesionales de agenda sin RUT, cruzados por nombre con la Dotación. Al guardar quedan vinculados a RRHH y salen con RUT y contrato en el resumen ministerial.
+            </div>
+          </div>
+          <button onClick={onCerrar} disabled={guardando} className="text-slate-400 hover:text-slate-600"><X size={16} /></button>
+        </div>
+
+        <div className="px-4 overflow-auto space-y-4 pb-3">
+          {!items && !error && <div className="text-xs text-slate-500 flex items-center gap-2 py-6 justify-center"><Loader2 size={14} className="animate-spin" /> Cruzando con la Dotación…</div>}
+          {items && items.length === 0 && <div className="text-xs text-slate-500 py-6 text-center">Todos los profesionales de las agendas {periodo} ya tienen RUT.</div>}
+
+          {unicos.length > 0 && (
+            <div>
+              <div className="text-xs font-semibold text-slate-700 mb-1">Una sola coincidencia ({unicos.length}) — revisa y desmarca las que no correspondan</div>
+              <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+                {unicos.map((i) => {
+                  const c = i.candidatos[0];
+                  return fila(i, (
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input type="checkbox" className="mt-0.5" checked={!!elegidos[i.id]} onChange={(e) => setElegidos((p) => ({ ...p, [i.id]: e.target.checked ? c.rut : '' }))} />
+                      <span>
+                        <span className="text-slate-700">{c.nombre}</span> <span className="text-slate-400">({fmtRut(c)})</span>
+                        <div className="text-[10px] text-slate-400">{detalle(c)}</div>
+                      </span>
+                    </label>
+                  ));
+                })}
+              </div>
+            </div>
+          )}
+
+          {varios.length > 0 && (
+            <div>
+              <div className="text-xs font-semibold text-slate-700 mb-1">Varias coincidencias ({varios.length}) — elige la persona correcta</div>
+              <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+                {varios.map((i) => fila(i, (
+                  <select value={elegidos[i.id] || ''} onChange={(e) => setElegidos((p) => ({ ...p, [i.id]: e.target.value }))} className="w-full text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white">
+                    <option value="">— No vincular —</option>
+                    {i.candidatos.map((c) => <option key={c.rut} value={c.rut}>{c.nombre} ({fmtRut(c)}) — {detalle(c)}</option>)}
+                  </select>
+                )))}
+              </div>
+            </div>
+          )}
+
+          {ninguno.length > 0 && (
+            <div>
+              <div className="text-xs font-semibold text-slate-700 mb-1">Sin coincidencia en la Dotación ({ninguno.length})</div>
+              <div className="text-[11px] text-slate-500 mb-1">
+                Nombre incompleto, con error de tipeo, o la persona no está en la Dotación profesional (comisión de servicio, becado, honorarios). Corrígelo en la agenda editando al profesional y buscándolo por RUT.
+              </div>
+              <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+                {ninguno.map((i) => fila(i, (
+                  <span className="text-[11px] text-slate-400 italic">{i.nombreCorto ? 'Nombre muy corto para cruzar (se necesitan nombre y apellido)' : 'No se encontró en la Dotación'}</span>
+                )))}
+              </div>
+            </div>
+          )}
+
+          {error && <div className="rounded-lg bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
+          {resultado && <div className="rounded-lg bg-[#EBF5F2] px-3 py-2 text-xs text-[#2F6C5D]">{resultado}</div>}
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-end gap-2">
+          <button onClick={onCerrar} disabled={guardando} className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 text-slate-600">{resultado ? 'Cerrar' : 'Cancelar'}</button>
+          {!resultado && (
+            <button onClick={guardar} disabled={guardando || aGuardar.length === 0} style={{ background: '#4C7C74' }} className="text-xs px-3 py-1.5 rounded-lg text-white font-medium disabled:opacity-50 flex items-center gap-1.5">
+              {guardando && <Loader2 size={12} className="animate-spin" />}
+              Guardar {aGuardar.length} RUT
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar, agendas = [], puedeAgregarAAgenda = false, onAgregarAAgenda, periodo, onVinculadosPorNombre }) {
+  const [vinculando, setVinculando] = useState(false);
   // Un archivo de Dotación por dispositivo: `subiendo` guarda cuál se está cargando.
   const [subiendo, setSubiendo] = useState('');
   const [subidaError, setSubidaError] = useState('');
@@ -7365,7 +8280,21 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
           </button>
         ))}
         <span className="text-[11px] text-slate-400 ml-1">Técnicos, administrativos y auxiliares no se programan y no se incluyen.</span>
+        <button
+          onClick={() => setVinculando(true)}
+          title="Profesionales de agenda sin RUT: buscarlos por nombre en la Dotación y guardar su RUT"
+          className="ml-auto text-xs px-2.5 py-1 rounded-lg border border-[#4C7C74] text-[#4C7C74] bg-white hover:bg-[#EBF5F2] flex items-center gap-1.5"
+        >
+          <IdCard size={13} /> Vincular RUT por nombre
+        </button>
       </div>
+      {vinculando && (
+        <VincularPorNombreDialog
+          periodo={periodo || resumen?.periodo}
+          onCerrar={() => setVinculando(false)}
+          onGuardado={() => onVinculadosPorNombre?.()}
+        />
+      )}
 
       {error && <div className="rounded-xl bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
       {errorDirectivo && <div className="rounded-xl bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{errorDirectivo}</div>}
@@ -8675,7 +9604,7 @@ export default function App() {
     }
     if (action === 'agregar_profesional') {
       const newId = payload.idPrefijado || nuevoProfesionalId();
-      await createProfessional(agenda.id, {
+      const creado = await createProfessional(agenda.id, {
         id: newId,
         nombre: payload.nombre,
         tipo: payload.tipo || TIPOS_PROFESIONAL[0],
@@ -8683,10 +9612,12 @@ export default function App() {
         tieneTurno: payload.tieneTurno || false,
         rut: payload.rut || null,
         especialidad: payload.especialidad || null,
+        otrasEspecialidades: payload.otrasEspecialidades || [],
         contrato: payload.contrato || null,
+        comision: payload.comision || null,
       });
       await refreshAgendaState(agenda.id);
-      return newId;
+      return creado?.id || newId;
     }
     if (action === 'quitar_profesional') {
       await deleteProfessional(agenda.id, payload.profesionalId);
@@ -8708,7 +9639,9 @@ export default function App() {
         tieneTurno: payload.tieneTurno,
         rut: payload.rut ?? null,
         especialidad: payload.especialidad ?? null,
+        ...(payload.otrasEspecialidades !== undefined ? { otrasEspecialidades: payload.otrasEspecialidades } : {}),
         contrato: payload.contrato ?? null,
+        comision: payload.comision ?? null,
       });
       await refreshAgendaState(agenda.id);
       return;
@@ -8728,6 +9661,7 @@ export default function App() {
           proceso: payload.proceso ?? null, actividad: payload.actividad ?? null, clinica: payload.clinica ?? true,
           tieneRendimiento: payload.tieneRendimiento ?? true, rendimiento: payload.rendimiento ?? 0, box: payload.box ?? null,
           observaciones: payload.observaciones ?? '', esTurno: payload.esTurno ?? false, ley: payload.ley ?? null,
+          especialidad: payload.especialidad ?? null,
         }];
         return a;
       });
@@ -8746,6 +9680,7 @@ export default function App() {
         observaciones: payload.observaciones ?? '',
         esTurno: payload.esTurno ?? false,
         ley: payload.ley ?? null,
+        especialidad: payload.especialidad ?? null,
       }));
       return;
     }
@@ -8997,6 +9932,7 @@ export default function App() {
           { id: 'historial', label: 'Historial', icon: History },
           ...(role === 'admin' ? [{ id: 'usuarios', label: 'Usuarios', icon: Users }] : []),
           ...(HR_ROLES.includes(role) ? [{ id: 'rrhh', label: 'Recursos Humanos', icon: IdCard }] : []),
+          ...(HR_ROLES.includes(role) ? [{ id: 'costos', label: 'RRHH Costos', icon: Calculator }] : []),
           ...(HR_ROLES.includes(role) ? [{ id: 'infraestructura', label: 'Infraestructura', icon: Building2 }] : []),
           ...(IMPORT_AGENDA_ROLES.includes(role) ? [{ id: 'cargar-agenda', label: 'Cargar Agenda', icon: UploadCloud }] : []),
           { id: 'docs', label: 'Documentos normativos', icon: FileText },
@@ -9095,8 +10031,14 @@ export default function App() {
             agendas={agendasDelPeriodo.filter((a) => !a.pendienteConfirmar)}
             puedeAgregarAAgenda={IMPORT_AGENDA_ROLES.includes(role)}
             onAgregarAAgenda={handleAgregarDesdeRrhh}
+            periodo={periodo}
+            onVinculadosPorNombre={async () => {
+              refreshHrSummary(plantaRrhh);
+              try { setAgendas(await fetchAgendas()); } catch (_e) { /* se ve en la próxima recarga */ }
+            }}
           />
         )}
+        {tab === 'costos' && HR_ROLES.includes(role) && <CostosTab />}
         {tab === 'infraestructura' && HR_ROLES.includes(role) && (
           <InfraestructuraTab
             resumenPabellon={resumenPabellon}
@@ -9212,17 +10154,38 @@ export default function App() {
             await handleAction('enviar', agendaEnEditor);
             setShowEditorFor(null);
           }}
-          onAgregarProfesional={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => {
+          onAgregarProfesional={async (nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato, comision, otrasEspecialidades) => {
             const nuevoId = nuevoProfesionalId();
-            return handleAction('agregar_profesional', agendaEnEditor, { nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, contrato, idPrefijado: nuevoId });
+            return handleAction('agregar_profesional', agendaEnEditor, { nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, contrato, comision, otrasEspecialidades, idPrefijado: nuevoId });
           }}
           onEliminarProfesional={async (profesionalId) => handleAction('quitar_profesional', agendaEnEditor, { profesionalId })}
-          onRenombrarProfesional={async (profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato) => handleAction('renombrar_profesional', agendaEnEditor, { profesionalId, nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, contrato })}
+          onRenombrarProfesional={async (profesionalId, nombre, tipoProf, nivelFormacion, tieneTurno, rut, especialidadProf, contrato, comision, otrasEspecialidades) => handleAction('renombrar_profesional', agendaEnEditor, { profesionalId, nombre, tipo: tipoProf, nivelFormacion, tieneTurno, rut, especialidad: especialidadProf, contrato, comision, otrasEspecialidades })}
           onLimpiarProfesional={async (profesionalId) => handleAction('limpiar_bloques_profesional', agendaEnEditor, { profesionalId })}
+          puedeVincularRut={HR_ROLES.includes(role)}
+          puedeEspecialidades={HR_ROLES.includes(role)}
+          onGuardarRotacion={async (profesionalId, rotacion, refrescar = true) => {
+            await colaEdicionesRef.current[agendaEnEditor.id]?.cola;
+            await guardarRotacionProfesional(agendaEnEditor.id, profesionalId, rotacion);
+            if (refrescar) await refreshAgendaState(agendaEnEditor.id);
+          }}
+          onGuardarEspecialidades={async (profesionalId, datos, refrescar = true) => {
+            await colaEdicionesRef.current[agendaEnEditor.id]?.cola;
+            // Sin profesional: solo recargar (al terminar un guardado de varios).
+            if (profesionalId) await guardarEspecialidadesProfesional(agendaEnEditor.id, profesionalId, datos);
+            if (refrescar) await refreshAgendaState(agendaEnEditor.id);
+          }}
+          onEspecialidadBloque={async (bloqueId, esp) => {
+            await guardarEspecialidadBloque(agendaEnEditor.id, bloqueId, esp);
+            await refreshAgendaState(agendaEnEditor.id);
+          }}
+          onVincularRut={async (profesionalId, datos) => {
+            await vincularRutProfesional(agendaEnEditor.id, profesionalId, datos);
+            await refreshAgendaState(agendaEnEditor.id);
+          }}
           onAgregarBloque={(profesionalId, anterior, siguiente) => {
             const valores = calcularInsercion(anterior, siguiente);
             // La fila nueva hereda la ley de la anterior (ej. se está cargando el turno 15.076).
-            return handleAction('agregar_bloque_prof', agendaEnEditor, { profesionalId, ...valores, ley: anterior?.ley ?? null });
+            return handleAction('agregar_bloque_prof', agendaEnEditor, { profesionalId, ...valores, ley: anterior?.ley ?? null, especialidad: anterior?.especialidad ?? null });
           }}
           onEditarBloque={(bloqueId, cambios) => handleAction('editar_bloque_prof', agendaEnEditor, { bloqueId, cambios })}
           onEliminarBloque={(bloqueId) => handleAction('eliminar_bloque_prof', agendaEnEditor, { bloqueId })}

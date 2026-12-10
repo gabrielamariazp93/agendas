@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { rotacionDe, normalizarRotacion } from './rotacion.js';
 
 export function toAgendaStatus(value) {
   const allowed = ['borrador', 'enviada', 'aprobada', 'rechazada', 'escalada', 'subida_alma'];
@@ -57,7 +58,10 @@ export function serializeAgenda(record) {
       tieneTurno: professional.hasTurno,
       rut: professional.rut,
       especialidad: professional.specialtyCatalog ?? null,
+      otrasEspecialidades: professional.otherSpecialties || [],
+      rotacion: rotacionDe(professional),
       contrato: professional.hrContrato ?? null,
+      comision: professional.comisionServicio ? { origen: professional.comisionOrigen ?? null, horas: professional.comisionHoras ?? null } : null,
     }));
 
   const professionalIdMap = new Map(
@@ -91,6 +95,7 @@ export function serializeAgenda(record) {
       observaciones: block.observations,
       esTurno: block.isShift,
       ley: block.ley ?? null,
+      especialidad: block.specialty ?? null,
     }));
 
   return {
@@ -230,7 +235,13 @@ export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
         isShiftOnly: Boolean(professional.esSoloTurno ?? false),
         rut: professional.rut ?? null,
         specialtyCatalog: professional.especialidad || null,
+        otherSpecialties: Array.isArray(professional.otrasEspecialidades) ? professional.otrasEspecialidades.filter(Boolean) : [],
+        rotacionSemanas: normalizarRotacion(professional.rotacion?.semanas, professional.rotacion?.inicio)?.semanas ?? null,
+        rotacionInicio: normalizarRotacion(professional.rotacion?.semanas, professional.rotacion?.inicio)?.inicio ?? null,
         hrContrato: professional.contrato || null,
+        comisionServicio: Boolean(professional.comision),
+        comisionOrigen: professional.comision?.origen || null,
+        comisionHoras: Number(professional.comision?.horas) > 0 ? Number(professional.comision.horas) : null,
         sortOrder: index,
       };
     });
@@ -256,6 +267,7 @@ export async function writeAgendaGraph(prismaOrTx, agenda, existingId = null) {
       observations: block.observaciones ?? null,
       isShift: Boolean(block.esTurno ?? false),
       ley: normalizarLeyBloque(block.ley),
+      specialty: block.especialidad || null,
     }));
   if (blocksData.length > 0) {
     await prismaOrTx.agendaBlock.createMany({ data: blocksData });

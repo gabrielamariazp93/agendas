@@ -99,6 +99,17 @@ const ARCHIVOS = [
       'REGISTRO DE RECETAS': R('Consulta Abreviada Médica Presencial'),
     })[normalizeText(texto)],
   },
+  // Programación de enfermería de Cardiología (CDT): agenda propia, separada de la médica.
+  {
+    archivo: 'Cardiología Ad/AGENDA ENFERMEROS CARDIOLOGÍA CDT.xlsx',
+    destino: () => 'Cardiología',
+    programa: 'ENFERMERIA',
+    profesion: () => ENFERMERO,
+    especialidad: () => null,
+    // La hoja "Nicole Jara" no trae nombre ni RUT en el encabezado: se completa el nombre; el RUT se vincula desde RRHH (Asociar RUT)
+    // (única coincidencia: JARA URRUTIA NICOLE ANDREA, policlínico de cardiología).
+    completar: (pr) => (pr.sheet.trim() === 'Nicole Jara' && !pr.rut ? { ...pr, nombre: 'NICOLE ANDREA JARA URRUTIA' } : pr),
+  },
   {
     archivo: 'Terapeuta ocupacional/Agenda 2027 último.xlsx',
     destino: () => 'Terapeuta Ocupacional',
@@ -367,10 +378,11 @@ const omitidas = [];
 for (const cfg of ARCHIVOS.filter((c) => !SOLO || c.archivo.toLowerCase().includes(SOLO.toLowerCase()))) {
   const parsed = parseAgendaWorkbook(fs.readFileSync(path.join(CARPETA, cfg.archivo)));
   for (const o of parsed.omitidas) if (!/^\d+$/.test(o.sheet.trim()) && !/referencia/.test(o.motivo)) omitidas.push(`${cfg.archivo} › ${o.sheet}: ${o.motivo}`);
-  for (const pr of parsed.profesionales) {
+  for (const prOriginal of parsed.profesionales) {
+    const pr = cfg.completar ? cfg.completar(prOriginal) : prOriginal;
     if (cfg.excluir?.(pr)) { omitidas.push(`${cfg.archivo} › ${pr.sheet}: excluida (no es profesional programable)`); continue; }
     if (PROFESIONAL && !normalizeText(pr.nombre).includes(normalizeText(PROFESIONAL))) continue;
-    const servicio = cfg.destino(pr);
+    const servicio = cfg.programa && cfg.programa !== 'MEDICA' ? `${cfg.destino(pr)}#${cfg.programa}` : cfg.destino(pr);
     if (!porServicio.has(servicio)) porServicio.set(servicio, []);
     porServicio.get(servicio).push({ pr, profesion: cfg.profesion(pr), especialidad: cfg.especialidad(pr), archivo: cfg.archivo, renombrar: cfg.renombrar });
     if (cfg.servicioNuevo) serviciosNuevos.set(servicio, cfg.servicioNuevo);
@@ -378,12 +390,18 @@ for (const cfg of ARCHIVOS.filter((c) => !SOLO || c.archivo.toLowerCase().includ
 }
 
 // ---- 2. Resolver actividades contra el catálogo ----
-const catalogo = await retry(() => prisma.catalogActivity.findMany(), 'catálogo');
+// Solo el catálogo de las profesiones que se cargan (bajar el catálogo completo es lento en la red del hospital).
+const profesionesUsadas = [...new Set([...porServicio.values()].flat().map((x) => x.profesion).filter(Boolean))];
+console.log(`Leyendo catálogo de: ${profesionesUsadas.join(', ')}…`);
+const catalogo = await retry(() => prisma.catalogActivity.findMany({ where: { profession: { in: profesionesUsadas } } }), 'catálogo');
+console.log(`  ${catalogo.length} actividades`);
 const usadas = new Map(); // "origen → destino" -> { n, revisar, servicios }
 const errores = [];
 const plan = [];
-for (const [servicioNombre, profs] of porServicio) {
-  const nuevo = serviciosNuevos.get(servicioNombre);
+for (const [claveServicio, profs] of porServicio) {
+  // "Cardiología#ENFERMERIA" = programación de enfermería del servicio Cardiología.
+  const [servicioNombre, programa = 'MEDICA'] = claveServicio.split('#');
+  const nuevo = serviciosNuevos.get(claveServicio);
   let servicio = await retry(() => prisma.service.findUnique({ where: { name: servicioNombre } }), 'servicio');
   if (!servicio && nuevo) servicio = { id: null, name: servicioNombre, specialtyCatalog: nuevo.specialtyCatalog, chiefName: null, crear: true };
   if (!servicio) { errores.push(`No existe el servicio "${servicioNombre}"`); continue; }
@@ -391,7 +409,7 @@ for (const [servicioNombre, profs] of porServicio) {
     ? await retry(() => prisma.agenda.findFirst({ where: { serviceId: servicio.id, planningPeriod: 2026 }, orderBy: { updatedAt: 'desc' } }), 'agenda 2026')
     : null;
   const base = (agenda2026?.externalId || nuevo?.base || servicioNombre).replace(/-20\d\d$/, '');
-  const externalId = `${base}-${PERIODO}`;
+  const externalId = programa === 'ENFERMERIA' ? `${base}-enfermeria-${PERIODO}` : `${base}-${PERIODO}`;
   const existe = await retry(() => prisma.agenda.findUnique({ where: { externalId }, include: { _count: { select: { audits: true } } } }), 'existe');
   if (PROFESIONAL && !existe) { errores.push(`--profesional requiere que exista la agenda ${externalId}.`); continue; }
   if (PROFESIONAL) {
@@ -440,7 +458,7 @@ for (const [servicioNombre, profs] of porServicio) {
     }
     profesionales.push({ pr, profesion, especialidad, bloques });
   }
-  plan.push({ servicio, agenda2026, externalId, profesionales, reemplazaId: existe?.id ?? null, parcial: PROFESIONAL ? existe : null });
+  plan.push({ servicio, programa, agenda2026: programa === 'MEDICA' ? agenda2026 : null, externalId, profesionales, reemplazaId: existe?.id ?? null, parcial: PROFESIONAL ? existe : null });
 }
 
 // ---- 3. Informe ----
@@ -450,7 +468,7 @@ for (const p of plan) {
   const { horas } = horasYDistribucion(p.profesionales.flatMap((x) => x.bloques));
   const otrasEsp = p.profesionales.filter((x) => x.especialidad).map((x) => `${x.pr.nombre} (${x.especialidad})`);
   const tipos = {}; p.profesionales.forEach((x) => (tipos[x.profesion] = (tipos[x.profesion] || 0) + 1));
-  console.log(`\n▶ ${p.servicio.name} → nueva agenda ${p.externalId}  [2026: ${p.agenda2026?.externalId || '—'}]`);
+  console.log(`\n▶ ${p.servicio.name}${p.programa !== 'MEDICA' ? ` [${p.programa}]` : ''} → nueva agenda ${p.externalId}  [2026: ${p.agenda2026?.externalId || '—'}]`);
   console.log(`  ${p.profesionales.length} profesionales ${JSON.stringify(tipos)}, ${nb} bloques, horas ${JSON.stringify(Object.fromEntries(Object.entries(horas).map(([k, v]) => [k, Math.round(v * 10) / 10])))}`);
   if (otrasEsp.length) console.log(`  con especialidad propia: ${otrasEsp.join('; ')}`);
 }
@@ -521,7 +539,8 @@ await retry(() => prisma.$transaction(async (tx) => {
         serviceId: p.servicio.id,
         serviceSpecialty: p.servicio.specialtyCatalog,
         serviceName: p.servicio.name,
-        chiefName: p.agenda2026?.chiefName || p.servicio.chiefName || 'Sin jefe',
+        programa: p.programa,
+        chiefName: p.agenda2026?.chiefName || (p.programa === 'MEDICA' ? p.servicio.chiefName : null) || 'Sin jefe',
         chiefUserId: p.agenda2026?.chiefUserId ?? null,
         monthLabel: VIGENCIA.label,
         planningPeriod: PERIODO,

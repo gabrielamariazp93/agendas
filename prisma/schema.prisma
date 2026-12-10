@@ -111,10 +111,25 @@ model AgendaProfessional {
   // (Agenda.serviceSpecialty). Existe para agendas que agrupan varias especialidades por
   // dispositivo, ej. CESAM con psiquiatría adulto e infanto-juvenil en una sola agenda.
   specialtyCatalog String?
+  // Otras especialidades (subespecialidades) que la persona también hace en esta agenda, ej. un
+  // cirujano que da cupos de cirugía general y de coloproctología. Cada bloque elige cuál.
+  otherSpecialties String[] @default([])
+  // Rotación de turno (ej. cirujanos 22 h + 28 h con 6 residentes): cada semana del ciclo el turno
+  // bloquea un día de la agenda, que retrocede un día por semana (semana 1 lunes, semana 2
+  // domingo, ...). La agenda semanal tiene más horas que el contrato y el promedio del ciclo es
+  // lo que vale. Null = sin rotación.
+  rotacionSemanas  Int?
+  rotacionInicio   String?
   // Contrato de Dotación al que corresponde esta programación, cuando la persona tiene más de
   // uno (ej. 22 h en una unidad y 11 h en otra): "DISPOSITIVO|CORRELATIVO|LEY". Null = sus horas
   // se reparten entre sus contratos por correlativo.
   hrContrato String?
+  // Comisión de servicio: la persona trabaja aquí pero su contrato es de otro establecimiento,
+  // así que no está en la Dotación. Sus horas en comisión reemplazan al contrato de RRHH en el
+  // resumen ministerial.
+  comisionServicio Boolean @default(false)
+  comisionOrigen   String?
+  comisionHoras    Float?
   sortOrder  Int          @default(0)
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
@@ -151,6 +166,9 @@ model AgendaBlock {
   // Contrato al que se imputa la actividad: "LEY 15.076" (turno) o null = jornada (Ley 19.664 u
   // otra ley de jornada). Define a qué contrato van las horas en RRHH y el resumen ministerial.
   ley             String?
+  // Especialidad de esta actividad cuando el profesional hace más de una. Null = la del
+  // profesional (o la del servicio).
+  specialty       String?
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   agenda          Agenda             @relation(fields: [agendaId], references: [id], onDelete: Cascade)
@@ -411,4 +429,85 @@ model PabellonAllocation {
   createdAt         DateTime @default(now())
 
   @@index([dia, jornada])
+}
+
+// ---------------------------------------------------------------------------------------------
+// RRHH Costos: la Dotación COMPLETA (todas las plantas, no solo profesionales) para distribuirla
+// en centros de costo y tributar al sistema de costos. Va separada de HrContract, que es la
+// Dotación de programación (solo profesionales, por dispositivo) y no debe cambiar al cargar esta.
+model CostoContrato {
+  id                   String    @id @default(cuid())
+  rut                  String
+  dv                   String
+  correlativo          String?
+  nombreFuncionario    String
+  planta               String
+  calidadJuridica      String
+  ley                  String
+  numeroHoras          Float?
+  unidadDescripcion    String?
+  cargo                String?
+  funcionDescripcion   String?
+  fechaInicioContrato  DateTime?
+  fechaTerminoContrato DateTime?
+  // Carga a la que pertenece la fila: la vigente es la del último CostoArchivo DOTACION. Una carga
+  // nueva se inserta por partes (la red puede ser lenta) y recién al terminar reemplaza a la anterior.
+  lote                 String?
+  createdAt            DateTime  @default(now())
+
+  @@index([rut])
+  @@index([lote])
+}
+
+model CentroCosto {
+  id             String              @id @default(cuid())
+  codigo         String              @unique
+  nombre         String
+  activo         Boolean             @default(true)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  distribuciones CostoDistribucion[]
+  reglas         CostoReglaUnidad[]
+}
+
+// Centro de costo por defecto de una unidad de la Dotación: todos sus contratos van 100% ahí,
+// salvo los que tengan una distribución propia.
+model CostoReglaUnidad {
+  unidad    String      @id
+  centroId  String
+  centro    CentroCosto @relation(fields: [centroId], references: [id], onDelete: Cascade)
+  updatedBy String?
+  updatedAt DateTime    @updatedAt
+}
+
+// Distribución propia de un contrato entre centros de costo. clave = "RUT|CORRELATIVO|LEY" (estable
+// entre cargas de la Dotación). Los porcentajes de un contrato suman 100.
+model CostoDistribucion {
+  id         String      @id @default(cuid())
+  clave      String
+  centroId   String
+  centro     CentroCosto @relation(fields: [centroId], references: [id], onDelete: Cascade)
+  porcentaje Float
+  updatedBy  String?
+  updatedAt  DateTime    @updatedAt
+
+  @@unique([clave, centroId])
+  @@index([clave])
+}
+
+// Archivos del módulo de costos: Dotación completa, centros de costo y otros insumos que se
+// procesarán más adelante (se guardan tal cual para no perderlos).
+model CostoArchivo {
+  id          String   @id @default(cuid())
+  tipo        String   // DOTACION | CENTROS | OTRO
+  nombre      String
+  descripcion String?
+  mime        String?
+  tamano      Int
+  // La Dotación no guarda el archivo (sus filas ya quedan en CostoContrato y subirlo es lento).
+  contenido   Bytes?
+  resumen     String?
+  lote        String?
+  cargadoPor  String?
+  createdAt   DateTime @default(now())
 }

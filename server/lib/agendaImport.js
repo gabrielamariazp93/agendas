@@ -128,6 +128,8 @@ function parseSheet(sheetName, rows) {
     const diaRaw = row[diaCol];
     if (diaRaw == null || String(diaRaw).trim() === '') continue;
     const diaNorm = normalizeText(diaRaw);
+    // Fila de encabezado repetida (DIA/DESDE/HASTA... copiada dos veces): se salta.
+    if (diaNorm === 'DIA') continue;
     if (!DIAS_VALIDAS.has(diaNorm)) break;
 
     const actividad = idxActividad != null ? row[idxActividad] : null;

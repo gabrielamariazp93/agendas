@@ -39,7 +39,18 @@ function excelDateToJsDate(value) {
 // hardcodear un mes.
 function findDotacionSheetName(workbook) {
   const match = workbook.SheetNames.find((name) => normalizeText(name).startsWith('DOTACION'));
-  return match || workbook.SheetNames[workbook.SheetNames.length - 1];
+  if (match) return match;
+  // Sin hoja "Dotación" (ej. el reporte mensual trae "DATOS" + tablas dinámicas): la hoja cuya
+  // primera fila tiene las columnas Rut y Descripción Planta.
+  const conColumnas = workbook.SheetNames.find((name) => {
+    const ws = workbook.Sheets[name];
+    if (!ws?.['!ref']) return false;
+    const rango = XLSX.utils.decode_range(ws['!ref']);
+    const h = [];
+    for (let c = rango.s.c; c <= rango.e.c; c += 1) h.push(normalizeText(ws[XLSX.utils.encode_cell({ r: rango.s.r, c })]?.v));
+    return h.includes('RUT') && h.some((x) => x.includes('DESCRIPCION PLANTA'));
+  });
+  return conColumnas || workbook.SheetNames[workbook.SheetNames.length - 1];
 }
 
 // Planta (como en el reporte de Dotación) a partir del título profesional de la hoja RRHH.

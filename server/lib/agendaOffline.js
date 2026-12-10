@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import { serializeAgenda, normalizarLeyBloque } from './agendas.js';
+import { normalizarRotacion } from './rotacion.js';
 
 const PLANTILLA = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../templates/agenda_offline.html');
 const DIAS_VALIDOS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
@@ -23,7 +24,7 @@ export async function construirHtmlOffline(prisma, record) {
   const filas = await prisma.catalogActivity.findMany({
     select: { profession: true, specialty: true, process: true, activity: true, isClinical: true, hasPerformance: true },
   });
-  const espAgenda = new Set(['No Aplica', especialidadServicio, ...agenda.profesionales.map((p) => p.especialidad).filter(Boolean)]);
+  const espAgenda = new Set(['No Aplica', especialidadServicio, ...agenda.profesionales.flatMap((p) => [p.especialidad, ...(p.otrasEspecialidades || [])]).filter(Boolean)]);
   const agrupado = new Map();
   for (const c of filas) {
     if (!espAgenda.has(c.specialty)) continue;
@@ -77,6 +78,9 @@ export async function reemplazarProfesionalesYBloques(tx, agendaId, { profesiona
           id, agendaId, externalId: p.id, name: p.nombre, type: p.tipo, professionCatalog: p.tipo,
           trainingLevel: p.nivelFormacion ?? null, hasTurno: !!p.tieneTurno, isShiftOnly: !!p.esSoloTurno,
           rut: p.rut ?? null, specialtyCatalog: p.especialidad || null, hrContrato: p.contrato || null, sortOrder: i,
+          otherSpecialties: Array.isArray(p.otrasEspecialidades) ? p.otrasEspecialidades.filter(Boolean) : [],
+          rotacionSemanas: p.rotacion?.semanas ?? null, rotacionInicio: p.rotacion?.inicio ?? null,
+          comisionServicio: !!p.comision, comisionOrigen: p.comision?.origen || null, comisionHoras: p.comision?.horas || null,
         };
       }),
     });
@@ -87,7 +91,7 @@ export async function reemplazarProfesionalesYBloques(tx, agendaId, { profesiona
         id: randomUUID(), agendaId, professionalId: ids.get(b.profesionalId), externalId: b.id,
         day: b.dia, startMinutes: b.inicioMin, durationMinutes: b.duracionMin, process: b.proceso, activity: b.actividad,
         isClinical: b.clinica, hasPerformance: b.tieneRendimiento, performance: b.rendimiento, box: b.box,
-        observations: b.observaciones, isShift: b.esTurno, ley: b.ley,
+        observations: b.observaciones, isShift: b.esTurno, ley: b.ley, specialty: b.especialidad || null,
       })),
     });
   }
@@ -125,6 +129,11 @@ export function normalizarTrabajoOffline(archivo, externalId) {
       nivelFormacion: p.nivelFormacion ?? null, esSoloTurno: !!p.esSoloTurno, tieneTurno: !!p.tieneTurno,
       rut: p.rut ? String(p.rut).replace(/[^0-9]/g, '') || null : null, especialidad: p.especialidad || null,
       contrato: p.contrato ? String(p.contrato).slice(0, 120) : null,
+      otrasEspecialidades: Array.isArray(p.otrasEspecialidades) ? p.otrasEspecialidades.map((e) => String(e || '').trim()).filter(Boolean).slice(0, 10) : [],
+      rotacion: normalizarRotacion(p.rotacion?.semanas, p.rotacion?.inicio),
+      comision: p.comision && typeof p.comision === 'object'
+        ? { origen: p.comision.origen ? String(p.comision.origen).slice(0, 200) : null, horas: Number(p.comision.horas) > 0 ? Math.min(Number(p.comision.horas), 200) : null }
+        : null,
     };
   });
   const bloquesProf = archivo.bloquesProf.map((b, i) => {
@@ -140,6 +149,7 @@ export function normalizarTrabajoOffline(archivo, externalId) {
       rendimiento: b.tieneRendimiento ? Math.max(0, Number(b.rendimiento) || 0) : 0,
       box: b.box ? String(b.box).slice(0, 60) : null, observaciones: b.observaciones ? String(b.observaciones).slice(0, 500) : null,
       esTurno: !!b.esTurno, ley: normalizarLeyBloque(b.ley),
+      especialidad: b.especialidad ? String(b.especialidad).slice(0, 200) : null,
     };
   });
   return { profesionales, bloquesProf };

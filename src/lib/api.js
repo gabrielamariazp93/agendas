@@ -338,6 +338,13 @@ export async function quitarDirectivo(rut) {
   return request(`/hr/directivos/${encodeURIComponent(rut)}`, { method: 'DELETE' });
 }
 
+export const vincularRutProfesional = (externalId, professionalId, datos) => request(`/agendas/${encodeURIComponent(externalId)}/professionals/${encodeURIComponent(professionalId)}/rut`, { method: 'PUT', body: JSON.stringify(datos) });
+export const guardarEspecialidadesProfesional = (externalId, professionalId, datos) => request(`/agendas/${encodeURIComponent(externalId)}/professionals/${encodeURIComponent(professionalId)}/especialidades`, { method: 'PUT', body: JSON.stringify(datos) });
+export const guardarRotacionProfesional = (externalId, professionalId, rotacion) => request(`/agendas/${encodeURIComponent(externalId)}/professionals/${encodeURIComponent(professionalId)}/rotacion`, { method: 'PUT', body: JSON.stringify({ rotacion }) });
+export const guardarEspecialidadBloque = (externalId, blockId, especialidad) => request(`/agendas/${encodeURIComponent(externalId)}/blocks/${encodeURIComponent(blockId)}/especialidad`, { method: 'PUT', body: JSON.stringify({ especialidad }) });
+export const fetchVinculosPorNombre = (periodo) => request(`/hr/vincular-por-nombre${buildQuery({ periodo })}`);
+export const guardarVinculosPorNombre = (asignaciones) => request('/hr/vincular-por-nombre', { method: 'POST', body: JSON.stringify({ asignaciones }) });
+
 export async function fetchHrPersonas(q, planta) {
   return request(`/hr/personas${buildQuery({ q, planta })}`);
 }
@@ -402,3 +409,49 @@ export async function previewAgendaExcel(file, campos) {
 export async function applyAgendaExcel(file, campos) {
   return postAgendaImportForm('/agendas/import-excel/apply', file, campos);
 }
+
+// ---- RRHH Costos (Dotación completa → centros de costo) ----
+async function subirArchivoCostos(path, file, campos = {}) {
+  const token = getAuthToken();
+  const form = new FormData();
+  form.append('file', file);
+  Object.entries(campos).forEach(([k, v]) => { if (v != null && v !== '') form.append(k, v); });
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form,
+  });
+  if (!response.ok) {
+    const message = await response.text();
+    throw new Error(message || `Request failed: ${response.status}`);
+  }
+  return response.json();
+}
+
+async function descargarCostos(path, nombrePorDefecto) {
+  const token = getAuthToken();
+  const response = await fetch(`${API_BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!response.ok) throw new Error((await response.text()) || `Request failed: ${response.status}`);
+  const blob = await response.blob();
+  const cd = response.headers.get('Content-Disposition') || '';
+  const m = cd.match(/filename\*=UTF-8''([^;]+)/) || cd.match(/filename="([^"]+)"/);
+  const nombre = m ? decodeURIComponent(m[1]) : nombrePorDefecto;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export const fetchCostosEstado = () => request('/costos/estado');
+export const fetchCostosDotacion = (todos = false) => request(`/costos/dotacion${buildQuery({ todos: todos ? 1 : '' })}`);
+export const subirCostosDotacion = (file) => subirArchivoCostos('/costos/dotacion', file);
+export const subirCentrosCosto = (file) => subirArchivoCostos('/costos/centros/importar', file);
+export const subirArchivoCosto = (file, descripcion) => subirArchivoCostos('/costos/archivos', file, { descripcion });
+export const crearCentroCosto = (codigo, nombre) => request('/costos/centros', { method: 'POST', body: JSON.stringify({ codigo, nombre }) });
+export const actualizarCentroCosto = (id, datos) => request(`/costos/centros/${id}`, { method: 'PUT', body: JSON.stringify(datos) });
+export const eliminarCentroCosto = (id) => request(`/costos/centros/${id}`, { method: 'DELETE' });
+export const guardarDistribucionCosto = (claves, items) => request('/costos/distribucion', { method: 'PUT', body: JSON.stringify({ claves, items }) });
+export const guardarReglaUnidadCosto = (unidad, centroId) => request('/costos/reglas', { method: 'PUT', body: JSON.stringify({ unidad, centroId }) });
+export const eliminarArchivoCosto = (id) => request(`/costos/archivos/${id}`, { method: 'DELETE' });
+export const descargarArchivoCosto = (id, nombre) => descargarCostos(`/costos/archivos/${id}`, nombre);
+export const exportarDistribucionCostos = () => descargarCostos('/costos/exportar', 'Distribucion_centros_costo.xlsx');

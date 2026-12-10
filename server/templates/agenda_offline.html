@@ -633,7 +633,7 @@ function agregarFila(dia) {
   const ultimo = delDia.slice().sort((a, b) => DIAS_TURNO.indexOf(a.dia) - DIAS_TURNO.indexOf(b.dia) || a.inicioMin - b.inicioMin).pop();
   const d = dia || ultimo?.dia || 'Lunes';
   const inicio = ultimo ? Math.min(ultimo.inicioMin + ultimo.duracionMin, 23 * 60) : 8 * 60;
-  agenda.bloquesProf.push({ id: uid('b'), profesionalId: p.id, dia: d, inicioMin: inicio, duracionMin: 60, proceso: null, actividad: null, clinica: true, tieneRendimiento: false, rendimiento: 0, box: ultimo?.box || null, observaciones: null, esTurno: false, ley: ultimo?.ley ?? null });
+  agenda.bloquesProf.push({ id: uid('b'), profesionalId: p.id, dia: d, inicioMin: inicio, duracionMin: 60, proceso: null, actividad: null, clinica: true, tieneRendimiento: false, rendimiento: 0, box: ultimo?.box || null, observaciones: null, esTurno: false, ley: ultimo?.ley ?? null, especialidad: ultimo?.especialidad ?? null });
   if (filtros.dia !== 'todos' && filtros.dia !== d) filtros.dia = 'todos';
   guardar(); pintarTodo();
 }

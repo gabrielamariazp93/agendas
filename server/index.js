@@ -28,8 +28,10 @@ import {
 import { construirHtmlOffline, normalizarTrabajoOffline, reemplazarProfesionalesYBloques, trabajoDesdeHtml } from './lib/agendaOffline.js';
 import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js';
 import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato } from './lib/resumenMinisterial.js';
+import { normalizarRotacion, rotacionDe, factorRotacion } from './lib/rotacion.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
+import { registrarRutasCostos } from './lib/costos.js';
 
 // Grilla día×bloque-30min compartida entre /api/pabellon/summary y /api/pabellon/capacidad —
 // misma estructura (Lunes-Sábado, 08:00-20:00) que usa el heatmap de "Distribución horaria" en
@@ -564,8 +566,8 @@ async function checkVigenciaAlerts() {
 
 // Especialidad efectiva de un profesional: la suya propia si la tiene (agendas que agrupan varias
 // especialidades, ej. CESAM adulto + infanto-juvenil), si no la del servicio de la agenda.
-function effectiveSpecialty(agenda, professional) {
-  return professional?.specialtyCatalog || agenda?.serviceSpecialty || null;
+function effectiveSpecialty(agenda, professional, blockSpecialty = null) {
+  return blockSpecialty || professional?.specialtyCatalog || agenda?.serviceSpecialty || null;
 }
 
 async function resolveCatalogActivityForBlock(tx, specialty, profession, blockInput) {
@@ -981,6 +983,7 @@ app.get('/api/hr/personas', async (req, res) => {
   // Sin planta: todas las plantas profesionales (antes solo médicos y no aparecían enfermeras, etc.).
   const plantaPedida = typeof req.query.planta === 'string' && req.query.planta.trim() ? req.query.planta.trim().toUpperCase() : null;
   const qNorm = normalizeText(q);
+  const qTokens = qNorm.replace(/[^A-Z0-9 ]+/g, ' ').split(' ').filter((t) => t.length > 1 && !['DR', 'DRA'].includes(t));
   // Búsqueda por nombre o por RUT.
   const qRut = q.replace(/[^0-9kK]/g, '');
 
@@ -989,7 +992,9 @@ app.get('/api/hr/personas', async (req, res) => {
   const now = new Date();
   const porRut = new Map();
   for (const c of contracts) {
-    const coincide = normalizeText(c.nombreFuncionario).includes(qNorm) || (qRut.length >= 4 && String(c.rut).startsWith(qRut.replace(/[kK]$/, '')));
+    // Por palabras: "Juan Scarton" encuentra "SCARTON PEREZ JUAN MANUEL" (Dotación va apellidos primero).
+    const nombreNorm = normalizeText(c.nombreFuncionario);
+    const coincide = (qTokens.length > 0 && qTokens.every((t) => nombreNorm.includes(t))) || (qRut.length >= 4 && String(c.rut).startsWith(qRut.replace(/[kK]$/, '')));
     if (!coincide) continue;
     const vigente = (!c.fechaInicioContrato || c.fechaInicioContrato <= now) && (!c.fechaTerminoContrato || c.fechaTerminoContrato >= now);
     if (!porRut.has(c.rut)) {
@@ -1058,10 +1063,10 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
       select: {
         serviceName: true,
         serviceSpecialty: true,
-        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true, hrContrato: true } },
+        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true, hrContrato: true, comisionServicio: true, comisionOrigen: true, comisionHoras: true, rotacionSemanas: true, rotacionInicio: true } },
         blocks: {
           select: {
-            professionalId: true, process: true, activity: true, durationMinutes: true, isShift: true, ley: true,
+            professionalId: true, process: true, activity: true, durationMinutes: true, isShift: true, ley: true, specialty: true, day: true,
             hasPerformance: true, performance: true, isClinical: true,
             catalogActivity: { select: { specialty: true, activity: true, rawType: true, rawPerformanceFlag: true, isClinical: true, hasPerformance: true } },
           },
@@ -1161,6 +1166,70 @@ async function contratosProfesionales(stamp) {
   return rows;
 }
 
+// Vincular por nombre: profesionales de agenda sin RUT y sus candidatos en la Dotación (todas las
+// palabras del nombre de la agenda están en el de Dotación). Con un solo candidato se propone
+// directo; con varios, se elige a mano. No guarda nada: eso lo hace el POST.
+app.get('/api/hr/vincular-por-nombre', async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  const periodo = await resolvePeriodo(req);
+  const [{ stamp }, profs] = await Promise.all([
+    cargasDotacion(),
+    prisma.agendaProfessional.findMany({
+      where: { agenda: { planningPeriod: periodo }, OR: [{ rut: null }, { rut: '' }] },
+      select: { id: true, name: true, type: true, agenda: { select: { serviceName: true, programa: true } } },
+      orderBy: [{ agenda: { serviceName: 'asc' } }, { name: 'asc' }],
+    }),
+  ]);
+  const personas = new Map(); // rut -> { rut, dv, nombre, tokens, cargos, unidades, plantas }
+  for (const c of await contratosProfesionales(stamp)) {
+    if (!personas.has(c.rut)) personas.set(c.rut, { rut: c.rut, dv: c.dv || '', nombre: c.nombreFuncionario, tokens: tokensNombre(c.nombreFuncionario), cargos: new Set(), unidades: new Set(), plantas: new Set() });
+    const p = personas.get(c.rut);
+    if (c.cargo) p.cargos.add(c.cargo);
+    if (c.unidadDescripcion) p.unidades.add(c.unidadDescripcion);
+    if (c.planta) p.plantas.add(c.planta);
+  }
+  const lista = [...personas.values()];
+  const items = profs.map((p) => {
+    const tokens = tokensNombre(p.name);
+    const candidatos = lista.filter((d) => coincideNombre(tokens, d.tokens)).slice(0, 10).map((d) => ({
+      rut: d.rut, dv: d.dv, nombre: d.nombre,
+      cargo: [...d.cargos].join(' / '), unidad: [...d.unidades].join(' / '), planta: [...d.plantas].join(' / '),
+    }));
+    return {
+      id: p.id, nombre: p.name, tipo: p.type,
+      servicio: p.agenda.serviceName + (p.agenda.programa && p.agenda.programa !== 'MEDICA' ? ` (${p.agenda.programa})` : ''),
+      nombreCorto: tokens.length < 2, candidatos,
+    };
+  });
+  res.json({ periodo, items });
+});
+
+// Guarda los RUT elegidos: [{ id, rut }]. Solo a profesionales que siguen sin RUT y con un RUT que
+// existe en la Dotación profesional cargada.
+app.post('/api/hr/vincular-por-nombre', async (req, res) => {
+  const user = requireRoles(req, res, HR_ROLES);
+  if (!user) return;
+  const asignaciones = Array.isArray(req.body?.asignaciones) ? req.body.asignaciones : [];
+  if (!asignaciones.length) { res.status(400).json({ error: 'No hay vínculos para guardar.' }); return; }
+  const { stamp } = await cargasDotacion();
+  const rutsDotacion = new Set((await contratosProfesionales(stamp)).map((c) => c.rut));
+  const validas = asignaciones
+    .map((a) => ({ id: String(a?.id || ''), rut: String(a?.rut || '').replace(/[^0-9]/g, '') }))
+    .filter((a) => a.id && rutsDotacion.has(a.rut));
+  let guardados = 0;
+  for (let i = 0; i < validas.length; i += 50) {
+    const lote = validas.slice(i, i + 50);
+    const r = await prisma.$transaction(lote.map((a) => prisma.agendaProfessional.updateMany({
+      where: { id: a.id, OR: [{ rut: null }, { rut: '' }] },
+      data: { rut: a.rut },
+    })));
+    guardados += r.reduce((s, x) => s + x.count, 0);
+  }
+  // Modo extracción: la próxima carga de agendas revisa la base y baja las que cambiaron.
+  revisarTodasLasAgendas = true;
+  res.json({ guardados, omitidos: asignaciones.length - guardados });
+});
+
 app.get('/api/hr/summary', async (req, res) => {
   if (!requireRoles(req, res, HR_ROLES)) return;
   const periodo = await resolvePeriodo(req);
@@ -1180,11 +1249,12 @@ app.get('/api/hr/summary', async (req, res) => {
     prisma.hrDirectivo.findMany(),
     prisma.agendaProfessional.findMany({
       where: { agenda: { planningPeriod: periodo } },
-      select: { id: true, name: true, rut: true, hrContrato: true, agenda: { select: { serviceName: true } } },
+      select: { id: true, name: true, rut: true, hrContrato: true, rotacionSemanas: true, rotacionInicio: true, agenda: { select: { serviceName: true } } },
     }),
-    // Por profesional y ley: las actividades marcadas Ley 15.076 van a su contrato de turno.
+    // Por profesional, ley y día: las actividades Ley 15.076 van a su contrato de turno, y el día
+    // sirve para descontar la rotación de turno.
     prisma.agendaBlock.groupBy({
-      by: ['professionalId', 'ley'],
+      by: ['professionalId', 'ley', 'day'],
       where: { isShift: false, agenda: { planningPeriod: periodo } },
       _sum: { durationMinutes: true },
     }),
@@ -1210,10 +1280,11 @@ app.get('/api/hr/summary', async (req, res) => {
   // programadas (excluye turno) y en qué agenda(s) aparecen — se cruza en memoria porque el
   // universo de profesionales es chico (unos cientos), no miles.
   const minutos = new Map(); // professionalId -> { jornada, turno }
+  const rotacionPorProf = new Map(professionalsRaw.map((p) => [p.id, rotacionDe(p)]));
   for (const g of minutosPorProf) {
     const m = minutos.get(g.professionalId) || { jornada: 0, turno: 0 };
     if (g.ley === LEY_TURNO) m.turno += g._sum.durationMinutes || 0;
-    else m.jornada += g._sum.durationMinutes || 0;
+    else m.jornada += (g._sum.durationMinutes || 0) * factorRotacion(rotacionPorProf.get(g.professionalId), g.day);
     minutos.set(g.professionalId, m);
   }
   const professionals = professionalsRaw.map((p) => {
@@ -2434,7 +2505,29 @@ function parseContratoInput(value) {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
 }
 
+// Comisión de servicio: { origen, horas } la activa, null la quita, undefined = no tocar.
+function parseComisionInput(value) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object') return { comisionServicio: false, comisionOrigen: null, comisionHoras: null };
+  const horas = Number(String(value.horas ?? '').replace(',', '.'));
+  return {
+    comisionServicio: true,
+    comisionOrigen: typeof value.origen === 'string' && value.origen.trim() ? value.origen.trim().slice(0, 200) : null,
+    comisionHoras: Number.isFinite(horas) && horas > 0 ? Math.min(horas, 200) : null,
+  };
+}
+
+function comisionDe(p) {
+  return p.comisionServicio ? { origen: p.comisionOrigen ?? null, horas: p.comisionHoras ?? null } : null;
+}
+
 // '' o null en el body = volver a la especialidad del servicio; undefined = no tocar.
+// Lista de otras especialidades del profesional. undefined = no tocar.
+function parseOtrasEspecialidades(value) {
+  if (value === undefined) return undefined;
+  return Array.isArray(value) ? [...new Set(value.map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 10) : [];
+}
+
 function parseEspecialidadInput(value) {
   if (value === undefined) return undefined;
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -2458,10 +2551,15 @@ app.post('/api/agendas/:externalId/professionals', async (req, res) => {
 
   const created = await prisma.$transaction(async (tx) => {
     const currentCount = await tx.agendaProfessional.count({ where: { agendaId: agenda.id } });
+    // Si el id que manda el navegador ya existe en la agenda, se usa uno nuevo en vez de fallar.
+    let externalId = String(req.body?.id || randomUUID());
+    if (await tx.agendaProfessional.findFirst({ where: { agendaId: agenda.id, externalId }, select: { id: true } })) {
+      externalId = randomUUID();
+    }
     const professional = await tx.agendaProfessional.create({
       data: {
         agendaId: agenda.id,
-        externalId: String(req.body?.id || randomUUID()),
+        externalId,
         name: nombre,
         type: tipo,
         professionCatalog: tipo,
@@ -2470,7 +2568,9 @@ app.post('/api/agendas/:externalId/professionals', async (req, res) => {
         isShiftOnly: Boolean(req.body?.esSoloTurno ?? false),
         rut: normalizeRut(req.body?.rut) || null,
         specialtyCatalog: parseEspecialidadInput(req.body?.especialidad) ?? null,
+        otherSpecialties: parseOtrasEspecialidades(req.body?.otrasEspecialidades) ?? [],
         hrContrato: parseContratoInput(req.body?.contrato) ?? null,
+        ...(parseComisionInput(req.body?.comision) || {}),
         sortOrder: currentCount,
       },
     });
@@ -2488,7 +2588,9 @@ app.post('/api/agendas/:externalId/professionals', async (req, res) => {
     esSoloTurno: created.isShiftOnly,
     rut: created.rut,
     especialidad: created.specialtyCatalog ?? null,
+    otrasEspecialidades: created.otherSpecialties || [],
     contrato: created.hrContrato ?? null,
+    comision: comisionDe(created),
   });
 });
 
@@ -2517,7 +2619,9 @@ app.put('/api/agendas/:externalId/professionals/:professionalId', async (req, re
         specialtyCatalog: parseEspecialidadInput(req.body?.especialidad) !== undefined
           ? parseEspecialidadInput(req.body.especialidad)
           : professional.specialtyCatalog,
+        otherSpecialties: parseOtrasEspecialidades(req.body?.otrasEspecialidades) ?? professional.otherSpecialties,
         hrContrato: parseContratoInput(req.body?.contrato) !== undefined ? parseContratoInput(req.body.contrato) : professional.hrContrato,
+        ...(parseComisionInput(req.body?.comision) || {}),
       },
     });
     await createAudit(tx, agenda.id, req.authUser, 'update', 'professional', professional.externalId || professional.id, req.body);
@@ -2534,8 +2638,132 @@ app.put('/api/agendas/:externalId/professionals/:professionalId', async (req, re
     esSoloTurno: updated.isShiftOnly,
     rut: updated.rut,
     especialidad: updated.specialtyCatalog ?? null,
+    otrasEspecialidades: updated.otherSpecialties || [],
     contrato: updated.hrContrato ?? null,
+    comision: comisionDe(updated),
   });
+});
+
+// Vincular (o desvincular) un profesional de la agenda con la nómina de RRHH: solo cambia RUT y
+// contrato, no la programación, así que RRHH lo puede hacer en cualquier estado de la agenda
+// (también enviadas o aprobadas). Quien puede editar la agenda también puede.
+app.put('/api/agendas/:externalId/professionals/:professionalId/rut', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  if (!HR_ROLES.includes(req.authUser.role) && !canEditAgenda(req.authUser, agenda)) {
+    res.status(403).json({ error: 'No autorizado para vincular profesionales con RRHH.' });
+    return;
+  }
+  const rut = req.body?.rut ? normalizeRut(req.body.rut) : null;
+  if (req.body?.rut && !rut) { res.status(400).json({ error: 'RUT inválido.' }); return; }
+  const updated = await prisma.$transaction(async (tx) => {
+    const professional = await resolveProfessionalOr404(tx, agenda.id, req.params.professionalId, res);
+    if (!professional) return null;
+    const contrato = parseContratoInput(req.body?.contrato);
+    const next = await tx.agendaProfessional.update({
+      where: { id: professional.id },
+      data: {
+        rut,
+        // Cambió la persona: el contrato elegido antes ya no aplica.
+        hrContrato: rut && rut === professional.rut && contrato === undefined ? professional.hrContrato : (rut ? contrato ?? null : null),
+        ...(rut && req.body?.usarNombreDotacion && typeof req.body?.nombre === 'string' && req.body.nombre.trim() ? { name: req.body.nombre.trim() } : {}),
+      },
+    });
+    await createAudit(tx, agenda.id, req.authUser, 'update', 'professional', professional.externalId || professional.id, { vinculoRrhh: { rut, contrato: next.hrContrato } });
+    return next;
+  });
+  if (!updated) return;
+  res.json({ id: updated.externalId || updated.id, nombre: updated.name, rut: updated.rut, contrato: updated.hrContrato ?? null });
+});
+
+// Especialidades del profesional (principal + otras). Es clasificación, no programación: admin,
+// subdirector y referente lo pueden ajustar en cualquier estado de la agenda.
+app.put('/api/agendas/:externalId/professionals/:professionalId/especialidades', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  if (!HR_ROLES.includes(req.authUser.role) && !canEditAgenda(req.authUser, agenda)) {
+    res.status(403).json({ error: 'No autorizado para cambiar especialidades.' });
+    return;
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    const professional = await resolveProfessionalOr404(tx, agenda.id, req.params.professionalId, res);
+    if (!professional) return null;
+    const especialidad = parseEspecialidadInput(req.body?.especialidad);
+    const otras = parseOtrasEspecialidades(req.body?.otrasEspecialidades);
+    const principal = (especialidad !== undefined ? especialidad : professional.specialtyCatalog) || agenda.serviceSpecialty;
+    const next = await tx.agendaProfessional.update({
+      where: { id: professional.id },
+      data: {
+        ...(especialidad !== undefined ? { specialtyCatalog: especialidad } : {}),
+        ...(otras !== undefined ? { otherSpecialties: otras.filter((e) => e !== principal) } : {}),
+      },
+    });
+    await createAudit(tx, agenda.id, req.authUser, 'update', 'professional', professional.externalId || professional.id, { especialidades: req.body });
+    return next;
+  });
+  if (!updated) return;
+  res.json({ id: updated.externalId || updated.id, especialidad: updated.specialtyCatalog ?? null, otrasEspecialidades: updated.otherSpecialties || [] });
+});
+
+// Rotación de turno del profesional: { semanas, inicio } o null para quitarla.
+app.put('/api/agendas/:externalId/professionals/:professionalId/rotacion', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  if (!HR_ROLES.includes(req.authUser.role) && !canEditAgenda(req.authUser, agenda)) {
+    res.status(403).json({ error: 'No autorizado para cambiar la rotación de turno.' });
+    return;
+  }
+  const rot = req.body?.rotacion ? normalizarRotacion(req.body.rotacion.semanas, req.body.rotacion.inicio) : null;
+  if (req.body?.rotacion && !rot) { res.status(400).json({ error: 'Rotación inválida: indica de 2 a 12 semanas y el día que bloquea la semana 1.' }); return; }
+  const updated = await prisma.$transaction(async (tx) => {
+    const professional = await resolveProfessionalOr404(tx, agenda.id, req.params.professionalId, res);
+    if (!professional) return null;
+    const next = await tx.agendaProfessional.update({
+      where: { id: professional.id },
+      data: { rotacionSemanas: rot?.semanas ?? null, rotacionInicio: rot?.inicio ?? null },
+    });
+    await createAudit(tx, agenda.id, req.authUser, 'update', 'professional', professional.externalId || professional.id, { rotacion: rot });
+    return next;
+  });
+  if (!updated) return;
+  res.json({ id: updated.externalId || updated.id, rotacion: rotacionDe(updated) });
+});
+
+// Especialidad de un bloque (a cuál van sus cupos/horas). Mismo permiso que la anterior.
+app.put('/api/agendas/:externalId/blocks/:blockId/especialidad', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const agenda = await loadAgendaOr404(req.params.externalId, res);
+  if (!agenda) return;
+  if (!HR_ROLES.includes(req.authUser.role) && !canEditAgenda(req.authUser, agenda)) {
+    res.status(403).json({ error: 'No autorizado para cambiar especialidades.' });
+    return;
+  }
+  const especialidad = parseEspecialidadInput(req.body?.especialidad) ?? null;
+  const updated = await prisma.$transaction(async (tx) => {
+    const block = await resolveBlockOr404(tx, agenda.id, req.params.blockId, res);
+    if (!block) return null;
+    const professional = await tx.agendaProfessional.findUnique({ where: { id: block.professionalId } });
+    const specialty = effectiveSpecialty(agenda, professional, especialidad);
+    const catalogActivity = await resolveCatalogActivityForBlock(tx, specialty, professional.type, { proceso: block.process, actividad: block.activity });
+    if (block.activity && !catalogActivity) throw new Error('ACTIVITY_NOT_ALLOWED');
+    const next = await tx.agendaBlock.update({
+      where: { id: block.id },
+      data: { specialty: especialidad, ...(block.activity ? { catalogActivityId: catalogActivity.id } : {}) },
+    });
+    await createAudit(tx, agenda.id, req.authUser, 'update', 'block', block.externalId || block.id, { especialidad });
+    return next;
+  }).catch((error) => {
+    if (error.message === 'ACTIVITY_NOT_ALLOWED') {
+      res.status(400).json({ error: 'Esa prestación no existe en el catálogo de la especialidad elegida.' });
+      return null;
+    }
+    throw error;
+  });
+  if (!updated) return;
+  res.json({ id: updated.externalId || updated.id, especialidad: updated.specialty ?? null });
 });
 
 app.delete('/api/agendas/:externalId/professionals/:professionalId', async (req, res) => {
@@ -2583,6 +2811,7 @@ app.get('/api/agendas/:externalId/blocks', async (req, res) => {
       box: block.box,
       observaciones: block.observations,
       ley: block.ley ?? null,
+      especialidad: block.specialty ?? null,
     }))
   );
 });
@@ -2609,7 +2838,8 @@ app.post('/api/agendas/:externalId/blocks', async (req, res) => {
 
   const block = await prisma.$transaction(async (tx) => {
     const freshAgenda = await tx.agenda.findUnique({ where: { id: agenda.id } });
-    const specialty = effectiveSpecialty(freshAgenda, professional);
+    const especialidadBloque = parseEspecialidadInput(req.body?.especialidad) ?? null;
+    const specialty = effectiveSpecialty(freshAgenda, professional, especialidadBloque);
     const catalogActivity = await resolveCatalogActivityForBlock(tx, specialty, professional.type, req.body);
     if (req.body?.activity && !catalogActivity) {
       throw new Error('ACTIVITY_NOT_ALLOWED');
@@ -2635,6 +2865,7 @@ app.post('/api/agendas/:externalId/blocks', async (req, res) => {
         observations: req.body?.observaciones ?? null,
         isShift: Boolean(req.body?.esTurno ?? false),
         ley: normalizarLeyBloque(req.body?.ley),
+        specialty: especialidadBloque,
       },
     });
     await recomputeAgendaDerivedData(tx, agenda.id);
@@ -2665,6 +2896,7 @@ app.post('/api/agendas/:externalId/blocks', async (req, res) => {
     box: block.box,
     observaciones: block.observations,
     ley: block.ley ?? null,
+    especialidad: block.specialty ?? null,
   });
 });
 
@@ -2688,12 +2920,14 @@ app.put('/api/agendas/:externalId/blocks/:blockId', async (req, res) => {
     // Solo se vuelve a consultar el catálogo y el rendimiento sugerido si cambió la prestación.
     // Cambios de día, horas, cupos, box, observaciones o turno no lo necesitan, y cada consulta
     // es un viaje de ida y vuelta a la base (Neon, en EE.UU.) que hacía lento cada guardado.
-    const cambiaPrestacion = req.body?.proceso !== undefined || req.body?.actividad !== undefined;
+    const especialidadNueva = parseEspecialidadInput(req.body?.especialidad);
+    const especialidadBloque = especialidadNueva !== undefined ? especialidadNueva : block.specialty;
+    const cambiaPrestacion = req.body?.proceso !== undefined || req.body?.actividad !== undefined || especialidadNueva !== undefined;
     let catalogActivity = null;
     let perf = { suggestedPerformance: block.suggestedPerformance, performanceSource: block.performanceSource };
     if (cambiaPrestacion) {
       const professional = await tx.agendaProfessional.findUnique({ where: { id: block.professionalId } });
-      const specialty = effectiveSpecialty(agenda, professional);
+      const specialty = effectiveSpecialty(agenda, professional, especialidadBloque);
       catalogActivity = await resolveCatalogActivityForBlock(tx, specialty, professional.type, nextInput);
       if (nextInput.actividad && !catalogActivity) {
         throw new Error('ACTIVITY_NOT_ALLOWED');
@@ -2726,6 +2960,7 @@ app.put('/api/agendas/:externalId/blocks/:blockId', async (req, res) => {
           ? Boolean(req.body.esTurno)
           : (req.body?.actividad !== undefined && catalogActivity ? false : block.isShift),
         ley: req.body?.ley !== undefined ? normalizarLeyBloque(req.body.ley) : block.ley,
+        specialty: especialidadBloque,
       },
     });
     await recomputeAgendaDerivedData(tx, agenda.id);
@@ -2755,6 +2990,7 @@ app.put('/api/agendas/:externalId/blocks/:blockId', async (req, res) => {
     box: updated.box,
     observaciones: updated.observations,
     ley: updated.ley ?? null,
+    especialidad: updated.specialty ?? null,
   });
 });
 
@@ -3498,6 +3734,9 @@ app.delete('/api/services/:serviceId/shift-rotations/:rotationId/overrides/:over
   await prisma.shiftRotationOverride.delete({ where: { id: overrideId } });
   res.status(204).end();
 });
+
+// Módulo RRHH Costos: Dotación completa distribuida en centros de costo.
+registrarRutasCostos(app, { prisma, requireRoles, roles: HR_ROLES });
 
 if (fs.existsSync(distDir)) {
   app.use(express.static(distDir));

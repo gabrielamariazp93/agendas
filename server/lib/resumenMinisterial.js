@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { factorRotacion, rotacionDe } from './rotacion.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as XLSX from 'xlsx';
@@ -208,6 +209,19 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     if (!contratosPorRut.has(c.rut)) contratosPorRut.set(c.rut, []);
     contratosPorRut.get(c.rut).push(c);
   }
+  // Comisión de servicio: su contrato es de otro establecimiento y no está en la Dotación. Sus
+  // horas en comisión hacen de contrato, así el delta se calcula igual que para el resto.
+  const enComision = new Set();
+  for (const agenda of agendas) {
+    for (const p of agenda.professionals) {
+      if (!p.comisionServicio || !p.rut || contratosPorRut.has(p.rut)) continue;
+      contratosPorRut.set(p.rut, [{
+        rut: p.rut, dv: '', correlativo: '', ley: 'COMISIÓN DE SERVICIO', planta: '', dispositivo: null,
+        numeroHoras: p.comisionHoras || 0, nombreFuncionario: p.name, comision: true,
+      }]);
+      enComision.add(`${p.name}${p.comisionOrigen ? ` (desde ${p.comisionOrigen})` : ''}${p.comisionHoras ? ` — ${p.comisionHoras} h` : ' — sin horas indicadas'}`);
+    }
+  }
   const excluidosNoProfesionales = new Set();
   const catalogoPorClave = new Map(catalogo.map((c) => [`${c.process}|${c.profession}|${c.specialty}|${normalizeText(c.activity)}`, c]));
 
@@ -231,7 +245,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
       const cat = b.catalogActivity;
       const especialidad = cat?.specialty && cat.specialty !== 'No Aplica'
         ? cat.specialty
-        : (prof.specialtyCatalog || agenda.serviceSpecialty || 'No Aplica');
+        : (b.specialty || prof.specialtyCatalog || agenda.serviceSpecialty || 'No Aplica');
       // El servicio entra en la clave porque algunas equivalencias de código dependen de él.
       // Ley 15.076 (turno) por separado: va a su propio contrato.
       const turno = /15\.?076/.test(b.ley || '');
@@ -249,10 +263,13 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
         });
       }
       const f = filas.get(clave);
-      f.minutos += b.durationMinutes;
+      // Rotación de turno: el día que el turno bloquea no se hace la actividad esas semanas;
+      // cuenta el promedio semanal del ciclo.
+      const minutos = b.durationMinutes * (turno || b.isShift ? 1 : factorRotacion(rotacionDe(prof), b.day));
+      f.minutos += minutos;
       if (b.hasPerformance && b.performance > 0) {
-        f.minRend += b.durationMinutes;
-        f.sumaRend += b.performance * b.durationMinutes;
+        f.minRend += minutos;
+        f.sumaRend += b.performance * minutos;
       }
     }
   }
@@ -434,6 +451,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Marcados en RRHH (directivos, áreas no clínicas y de gestión clínica): horas de contrato sin agenda', lista(marcadosIncluidos).join('; ') || '—'],
     ['Profesionales sin RUT en la agenda (no cruzan con RRHH)', lista(avisos.sinRut).join('; ') || '—'],
     ['RUT no encontrado en la Dotación cargada', lista(avisos.sinContrato).join('; ') || '—'],
+    ['En comisión de servicio (contrato de otro establecimiento; se usan sus horas en comisión como contrato)', lista(enComision).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
     ['Actividades sin Id_Actividad ministerial', lista(avisos.sinCodigoAct).join('; ') || '—'],
