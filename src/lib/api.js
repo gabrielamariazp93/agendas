@@ -325,6 +325,43 @@ export async function downloadResumenMinisterial({ periodo, servicios, dispositi
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Sube la planilla Minsal original (PM y PNM) y descarga la misma planilla con la programación del
+// periodo escrita en sus hojas de ingreso. Devuelve los avisos del servidor (filas, sin RUT).
+export async function llenarPlanillaMinsal({ periodo, file }) {
+  const token = getAuthToken();
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch(`${API_BASE}/reports/planilla-minsal${buildQuery({ periodo })}`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form,
+  });
+  if (!response.ok) {
+    let mensaje = '';
+    try { mensaje = (await response.json()).error; } catch { /* sin cuerpo JSON */ }
+    throw new Error(mensaje || `No se pudo llenar la planilla (${response.status}).`);
+  }
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const nombre = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1] || '') || `Planilla_programacion_${periodo}.xlsx`;
+  let avisos = null;
+  try { avisos = JSON.parse(decodeURIComponent(response.headers.get('X-Avisos') || '')); } catch { avisos = null; }
+  const url = URL.createObjectURL(await response.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombre;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return avisos;
+}
+
+// Resumen Programación calculado en el sistema con las fórmulas de la planilla Minsal.
+// desde: el "actualizado" que ya tiene la pantalla; si no hay nada más nuevo responde { sinCambios: true }.
+export async function fetchResumenPlanilla({ periodo, dispositivo, detalle = false, desde = '' }) {
+  return request(`/reports/resumen-planilla${buildQuery({ periodo, dispositivo, detalle: detalle ? 1 : '', desde })}`);
+}
+
 export async function fetchHrSummary(params) {
   return request(`/hr/summary${buildQuery(params)}`);
 }
@@ -460,3 +497,8 @@ export const guardarReglaUnidadCosto = (unidad, centroId) => request('/costos/re
 export const eliminarArchivoCosto = (id) => request(`/costos/archivos/${id}`, { method: 'DELETE' });
 export const descargarArchivoCosto = (id, nombre) => descargarCostos(`/costos/archivos/${id}`, nombre);
 export const exportarDistribucionCostos = () => descargarCostos('/costos/exportar', 'Distribucion_centros_costo.xlsx');
+
+// Proyección de producción de una agenda (misma lógica de la planilla Minsal), por profesional y actividad.
+export async function fetchProyeccionAgenda({ periodo, servicio }) {
+  return request(`/reports/proyeccion-agenda${buildQuery({ periodo, servicio })}`);
+}

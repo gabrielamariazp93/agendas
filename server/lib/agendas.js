@@ -39,8 +39,9 @@ export function normalizarLeyBloque(valor) {
   return /15\.?076/.test(String(valor ?? '')) ? LEY_TURNO : null;
 }
 
-// Programaciones de una unidad: la médica (por defecto) y la de enfermería, con jefaturas propias.
-export const PROGRAMAS = ['MEDICA', 'ENFERMERIA'];
+// Programaciones de una unidad: la médica (por defecto), la de enfermería y la de tecnología
+// médica, cada una con su propia jefatura.
+export const PROGRAMAS = ['MEDICA', 'ENFERMERIA', 'TECNOLOGIA_MEDICA'];
 export function normalizarPrograma(valor) {
   const v = String(valor ?? '').trim().toUpperCase();
   return PROGRAMAS.includes(v) ? v : null;

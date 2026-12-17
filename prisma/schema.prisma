@@ -416,6 +416,13 @@ model HrContract {
   // Columna "Observaciones" de la hoja RRHH Minsal: LG (liberado de guardia), PAO (periodo
   // asistencial obligatorio), BECA (becario), u otro texto tal cual.
   observacion          String?
+  // Solo desde la hoja RRHH Minsal, para calcular el resumen como la planilla: "Sistema de Turno"
+  // tal cual (Si / No / Honorario por prestación), lactancia + colación + permiso gremial
+  // semanales (min) y días laborales del 1er y 2do semestre (valores calculados por la planilla).
+  turnoTexto           String?
+  minDescuentoSemanal  Float?
+  diasLaborales1       Float?
+  diasLaborales2       Float?
   // Archivo de Dotación del que viene: HOSPITAL | CESAM_CENTRO | CESAM_CIAS | ODONTOLOGIA. Cada uno
   // se carga por separado (reemplaza solo sus filas) porque el formato ministerial se envía por
   // dispositivo.

@@ -49,5 +49,19 @@ export const marcarLiberados = (contratos, liberados) => (liberados?.size
   : contratos);
 // Solo se ajusta a quien tiene a la vez contrato Ley 19.664 y un contrato de turno (los que
 // programan así). Objetivo = suma de todas sus horas Ley 19.664 (p. ej. dos contratos de 11 h = 22 h).
-export const objetivoAjusteTurno = (contratos = []) => (contratos.some(esContratoDeTurno) ? horasContrato19664(contratos) : 0);
-export const factorAjusteTurno = (horasJornada, objetivo) => (objetivo > 0 && horasJornada > objetivo ? objetivo / horasJornada : 1);
+export const objetivoAjusteTurno = (contratos = []) => (contratos.some(esContratoDeTurno) ?horasContrato19664(contratos) : 0);
+// Cuarto turno (Ley 18.834, u honorarios no médicos, con "Sistema de Turno = Sí" en la Dotación):
+// otro sistema que la residencia médica. El turno ES la jornada de su contrato (no va a un contrato
+// aparte como la 15.076), así que sus bloques de turno cuentan como horas programadas y no se les
+// aplica el ajuste de 6 semanas de la residencia.
+export const esLey18834 = (ley) => /18\.?834/.test(ley || '');
+export const esCuartoTurno = (c) => !c?.liberadoGuardia && !!c?.sistemaTurno
+  && (esLey18834(c?.ley) || /HONORARIO/i.test(c?.ley || ''));
+// Tipo de turno de la persona según sus contratos: 'residencia' (19.664 + contrato de turno),
+// 'cuarto' (Ley 18.834 con sistema de turno) o null.
+export function tipoTurno(contratos = []) {
+  if (contratos.some((c) => esLey19664(c.ley)) && contratos.some(esContratoDeTurno)) return 'residencia';
+  if (contratos.some(esCuartoTurno)) return 'cuarto';
+  return null;
+}
+export const factorAjusteTurno =(horasJornada, objetivo) => (objetivo > 0 && horasJornada > objetivo ? objetivo / horasJornada : 1);

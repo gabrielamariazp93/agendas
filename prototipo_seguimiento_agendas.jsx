@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList, Cell } from 'recharts';
 import {
   Bell, FileText, MessageSquare, LayoutGrid, Plus, X, ChevronDown, Pencil,
-  CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search, Upload, Calculator
+  CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search, Upload, Calculator, ClipboardList
 } from 'lucide-react';
 import {
   createAgenda,
@@ -42,6 +42,8 @@ import {
   uploadHrDotacion,
   fetchHrSummary,
   downloadResumenMinisterial,
+  llenarPlanillaMinsal,
+  fetchResumenPlanilla, fetchProyeccionAgenda,
   fetchHrPersonas,
   marcarDirectivo,
   quitarDirectivo,
@@ -62,6 +64,7 @@ import {
   guardarRotacionProfesional,
 } from './src/lib/api.js';
 import CostosTab from './src/CostosTab.jsx';
+import { metaCne } from './src/lib/metasCne.js';
 
 /* ---------------------------------------------------------
    Taxonomía real: proceso -> actividades trazadoras
@@ -3207,7 +3210,7 @@ function EquipoEspecialidadesDialog({ profesionales, especialidadServicio, onGua
             <span className="font-semibold text-[#6B5CA5]">Tiene turno:</span>
             <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, turno: true }])))} className="text-[#6B5CA5] font-medium hover:underline">marcar a todos</button>
             <button onClick={() => setValores((prev) => Object.fromEntries(Object.entries(prev).map(([id, v]) => [id, { ...v, turno: false }])))} className="text-slate-500 hover:underline">desmarcar a todos</button>
-            <span className="text-slate-400">· o marca por profesional en la última columna. Con turno, su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas).</span>
+            <span className="text-slate-400">· o marca por profesional en la última columna. Residencia médica (19.664 + 15.076): su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas). Cuarto turno Ley 18.834: no se ajusta; sus bloques de turno cuentan como horas de su contrato.</span>
           </div>
           <table className="w-full text-xs">
             <thead className="text-slate-500 bg-slate-50">
@@ -3587,28 +3590,30 @@ function periodoCopia(agenda) {
 const PROGRAMAS_AGENDA = {
   MEDICA: { etiqueta: 'Programación médica', corto: 'Médica' },
   ENFERMERIA: { etiqueta: 'Programación de enfermería', corto: 'Enfermería' },
+  TECNOLOGIA_MEDICA: { etiqueta: 'Programación de tecnología médica', corto: 'Tecnología Médica' },
 };
-const programaDe = (agenda) => (agenda?.programa === 'ENFERMERIA' ? 'ENFERMERIA' : 'MEDICA');
+const programaDe = (agenda) => (PROGRAMAS_AGENDA[agenda?.programa] ? agenda.programa : 'MEDICA');
 
-// Solo se marca la de enfermería: la médica es la programación habitual de la unidad.
+// Solo se marcan las otras programaciones: la médica es la habitual de la unidad.
 function BadgePrograma({ agenda }) {
-  if (programaDe(agenda) !== 'ENFERMERIA') return null;
+  const programa = programaDe(agenda);
+  if (programa === 'MEDICA') return null;
   return (
     <span
-      title="Programación de enfermería de la unidad (jefatura propia)"
+      title={`${PROGRAMAS_AGENDA[programa].etiqueta} de la unidad (jefatura propia)`}
       className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border border-sky-300 bg-sky-50 text-sky-700 whitespace-nowrap"
     >
-      Enfermería
+      {PROGRAMAS_AGENDA[programa].corto}
     </span>
   );
 }
 
-function BadgeCopia({ agenda }) {
+function BadgeCopia({ agenda, sinPrograma = false }) {
   const p = periodoCopia(agenda);
-  if (!p) return <BadgePrograma agenda={agenda} />;
+  if (!p) return sinPrograma ? null : <BadgePrograma agenda={agenda} />;
   return (
     <>
-    <BadgePrograma agenda={agenda} />
+    {!sinPrograma && <BadgePrograma agenda={agenda} />}
     <span
       title={`Copia provisional de la programación ${p} (${agenda.copiaDe}) mientras llega la versión ${agenda.periodo}`}
       className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border border-amber-300 bg-amber-50 text-amber-700 whitespace-nowrap"
@@ -3616,6 +3621,114 @@ function BadgeCopia({ agenda }) {
       Programación {p}
     </span>
     </>
+  );
+}
+
+// Profesión de cada agenda (según sus profesionales): una sola → su nombre; varias → equipo multidisciplinario.
+// Color de cada profesión en la etiqueta de la agenda.
+const COLOR_PROFESION = {
+  'Médicos': '#2F855A', 'Enfermería': '#2563EB', 'Tecnología Médica': '#8B1E3F', 'Kinesiología': '#111827',
+  'Terapia Ocupacional': '#6B7280', 'Nutrición': '#7C3AED', 'Fonoaudiología': '#0E7490', 'Matronería': '#BE185D',
+  'Psicología': '#4338CA', 'Trabajo Social': '#92400E', 'Psicopedagogía': '#0F766E', 'Odontología': '#A16207',
+  'Química y Farmacia': '#4D7C0F', 'Equipo multidisciplinario': '#C2410C',
+};
+const PROFESIONES_AGENDA = [
+  [/tecn[oó]log/i, 'Tecnología Médica'], [/enfermer/i, 'Enfermería'], [/kinesi/i, 'Kinesiología'], [/matr[oó]n/i, 'Matronería'],
+  [/fonoaudi/i, 'Fonoaudiología'], [/psicopedag/i, 'Psicopedagogía'], [/psic[oó]log/i, 'Psicología'], [/terapeuta/i, 'Terapia Ocupacional'],
+  [/nutri/i, 'Nutrición'], [/asistente social|trabajador/i, 'Trabajo Social'], [/odont|dentista/i, 'Odontología'],
+  [/qu[ií]mico|farmac/i, 'Química y Farmacia'], [/m[eé]dic/i, 'Médicos'],
+];
+function equipoDeAgenda(agenda) {
+  const cuenta = new Map();
+  for (const p of agenda?.profesionales || []) {
+    const etiqueta = PROFESIONES_AGENDA.find(([re]) => re.test(p.tipo || ''))?.[1] || (p.tipo || '').trim();
+    if (etiqueta) cuenta.set(etiqueta, (cuenta.get(etiqueta) || 0) + 1);
+  }
+  if (cuenta.size === 0) return null;
+  const detalle = [...cuenta].sort((a, b) => b[1] - a[1]).map(([e, n]) => `${e} (${n})`).join(', ');
+  return cuenta.size === 1 ? { etiqueta: [...cuenta.keys()][0], multi: false, detalle } : { etiqueta: 'Equipo multidisciplinario', multi: true, detalle };
+}
+function BadgeEquipo({ agenda }) {
+  const eq = equipoDeAgenda(agenda);
+  if (!eq) return null;
+  const programa = programaDe(agenda);
+  const color = COLOR_PROFESION[eq.etiqueta] || '#475569';
+  return (
+    <span
+      title={`${eq.detalle}${programa !== 'MEDICA' ? ` · ${PROGRAMAS_AGENDA[programa].etiqueta} (jefatura propia)` : ''}`}
+      style={{ color, background: `${color}14`, borderColor: `${color}55` }}
+      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap"
+    >
+      <span className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />
+      {eq.etiqueta}
+    </span>
+  );
+}
+
+// Ancho ajustable con el mouse (arrastrando el borde), guardado en este navegador.
+function useAnchoGuardado(clave, inicial, min = 160, max = 640) {
+  const [ancho, setAncho] = useState(() => {
+    try { const v = Number(localStorage.getItem(`ancho:${clave}`)); return v >= min && v <= max ? v : inicial; } catch (_e) { return inicial; }
+  });
+  useEffect(() => { try { localStorage.setItem(`ancho:${clave}`, String(ancho)); } catch (_e) { /* sin almacenamiento */ } }, [clave, ancho]);
+  function iniciarArrastre(e) {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const a0 = ancho;
+    const mover = (ev) => setAncho(Math.min(max, Math.max(min, Math.round(a0 + ev.clientX - x0))));
+    const soltar = () => {
+      window.removeEventListener('pointermove', mover);
+      window.removeEventListener('pointerup', soltar);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    window.addEventListener('pointermove', mover);
+    window.addEventListener('pointerup', soltar);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }
+  return { ancho, iniciarArrastre, restablecer: () => setAncho(inicial) };
+}
+function AsaAncho({ control, className = '' }) {
+  return (
+    <div
+      onPointerDown={control.iniciarArrastre}
+      onDoubleClick={control.restablecer}
+      title="Arrastra para cambiar el ancho · doble clic para volver al original"
+      className={`group w-2.5 shrink-0 self-stretch cursor-col-resize flex justify-center relative no-imprimir ${className}`}
+    >
+      <div className="w-px h-full bg-slate-200 group-hover:w-0.5 group-hover:bg-[#4C7C74]/60 group-active:bg-[#4C7C74]" />
+      <div className="absolute top-1/2 -translate-y-1/2 flex flex-col gap-0.5 rounded bg-white border border-slate-200 group-hover:border-[#4C7C74]/60 px-px py-1">
+        {[0, 1, 2].map((i) => <span key={i} className="w-0.5 h-0.5 rounded-full bg-slate-400 group-hover:bg-[#4C7C74]" />)}
+      </div>
+    </div>
+  );
+}
+
+// Columna del tablero (Borrador, Enviada, ...) con ancho ajustable.
+function ColumnaTablero({ estado, agendas, onOpen, puedeCrear, onNueva }) {
+  const control = useAnchoGuardado(`tablero:${estado}`, 240, 180, 560);
+  return (
+    <div className="flex shrink-0">
+      <div className="flex flex-col" style={{ width: control.ancho }}>
+        <div className="flex items-center justify-between mb-2 px-0.5">
+          <span className="text-xs font-semibold" style={{ color: ESTADOS[estado].color }}>{ESTADOS[estado].label}</span>
+          <span className="text-[10px] text-slate-400 font-mono">{agendas.length}</span>
+        </div>
+        <div className="space-y-2 overflow-y-auto flex-1 pb-2">
+          {agendas.map((a) => <AgendaCard key={a.id} agenda={a} onOpen={onOpen} />)}
+          {puedeCrear && (
+            <button
+              onClick={onNueva}
+              className="w-full flex items-center justify-center gap-1.5 text-xs text-slate-400 border border-dashed border-slate-300 rounded-xl py-2.5 hover:border-slate-400 hover:text-slate-600"
+            >
+              <Plus size={13} /> Nueva agenda
+            </button>
+          )}
+        </div>
+      </div>
+      <AsaAncho control={control} className="ml-0.5" />
+    </div>
   );
 }
 
@@ -3631,13 +3744,14 @@ function AgendaCard({ agenda, onOpen }) {
         <div>
           <div className="font-semibold text-[15px] text-slate-800 leading-tight">{agenda.servicio}</div>
           <div className="text-xs text-slate-500 mt-0.5">{agenda.jefe} · {agenda.mes}</div>
+          <div className="mt-1.5"><BadgeEquipo agenda={agenda} /></div>
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <span className="text-[11px] font-mono text-slate-400">#{agenda.id}</span>
           <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${agenda.version > 1 ? 'bg-[#F1EDFB] text-[#7A5CC7]' : 'bg-slate-100 text-slate-400'}`}>
             v{agenda.version}
           </span>
-          <BadgeCopia agenda={agenda} />
+          <BadgeCopia agenda={agenda} sinPrograma />
           {!esVigente(agenda) && (
             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">No vigente</span>
           )}
@@ -3704,8 +3818,11 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
   // Horas del contrato Ley 19.664 vigente en la Dotación (undefined = cargando, 0 = no tiene).
   const [contrato19664, setContrato19664] = useState(undefined);
   const [liberado, setLiberado] = useState(false);
+  // Cuarto turno Ley 18.834 (sistema de turno en la Dotación): otro sistema que la residencia
+  // médica; el turno es su jornada y no se ajusta. Horas de esos contratos (0 = no tiene).
+  const [cuarto, setCuarto] = useState(0);
   useEffect(() => {
-    if (!tiene || !profesional.rut) { setContrato19664(0); setLiberado(false); return undefined; }
+    if (!tiene || !profesional.rut) { setContrato19664(0); setLiberado(false); setCuarto(0); return undefined; }
     let cancelado = false;
     setContrato19664(undefined);
     fetchHrPersonas(String(profesional.rut))
@@ -3717,7 +3834,8 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
         // de sus horas 19.664.
         const conTurno = contratos.some((c) => c.esTurno);
         const h = conTurno ? contratos.filter((c) => /19\.?664/.test(c.ley || '')).reduce((sum, c) => sum + (Number(c.horas) || 0), 0) : 0;
-        if (!cancelado) { setContrato19664(h); setLiberado(!!p?.liberadoGuardia); }
+        const h18 = !h ? contratos.filter((c) => c.sistemaTurno && !c.liberadoGuardia && (/18\.?834/.test(c.ley || '') || /HONORARIO/i.test(c.ley || ''))).reduce((sum, c) => sum + (Number(c.horas) || 0), 0) : 0;
+        if (!cancelado) { setContrato19664(h); setLiberado(!!p?.liberadoGuardia); setCuarto(h18); }
       })
       .catch(() => { if (!cancelado) setContrato19664(0); });
     return () => { cancelado = true; };
@@ -3748,7 +3866,7 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
     return (
       <div className="mb-2.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
         {casilla}
-        <span>— márcalo si hace turno: su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas).</span>
+        <span>— márcalo si hace turno. Residencia médica (19.664 + 15.076): su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas). Cuarto turno Ley 18.834: no se ajusta; el turno cuenta como horas de su contrato.</span>
       </div>
     );
   }
@@ -3768,13 +3886,15 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
         {casilla || <span className="font-semibold text-[#6B5CA5]">Tiene turno</span>}
         <span className="text-slate-600">
           {contrato19664 === undefined
-            ? <>buscando su contrato Ley 19.664…</>
+            ? <>buscando sus contratos en la Dotación…</>
             : !profesional.rut
               ? <span className="text-[#B6522F]">sin RUT vinculado: no se puede ajustar (asócialo a RRHH con el ícono de la tarjeta).</span>
               : liberado
                 ? <span className="text-[#B6522F]">está marcado en RRHH como liberado de guardia (su 15.076 es diurno): no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
+              : !objetivo && cuarto > 0
+                ? <>cuarto turno Ley 18.834 (contrato de {fmt(cuarto)} h con sistema de turno): el turno es su jornada, no se aplica el ajuste de residencia médica. Sus bloques de turno (<b>{fmt(bloques.filter((b) => b.esTurno).reduce((sum, b) => sum + b.duracionMin / 60, 0))} h</b>) cuentan como horas programadas, junto a {fmt(horas)} h de otras actividades.</>
               : !objetivo
-                ? <span className="text-[#B6522F]">no tiene a la vez contrato Ley 19.664 y uno de turno (Ley 15.076 u honorarios de turno) en la Dotación: no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
+                ? <span className="text-[#B6522F]">no tiene residencia médica (Ley 19.664 con contrato de turno 15.076 u honorarios de turno) ni cuarto turno Ley 18.834 en la Dotación: no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
                 : f < 1
                   ? <>agenda semanal <b>{fmt(horas)} h</b> → en el reporte <b className="text-[#6B5CA5]">{fmt(objetivo)} h/semana</b> (suma de sus contratos Ley 19.664, promedio de 6 semanas){cupos > 0 && <> · cupos {cupos} → <b className="text-[#6B5CA5]">{fmt(cupos * f)}</b>/semana</>}</>
                   : <>agenda semanal de {fmt(horas)} h: no supera su contrato Ley 19.664 de {fmt(objetivo)} h, se informa tal cual.</>}
@@ -4579,6 +4699,85 @@ function esConsultaControl(actividad) {
   return /control/i.test(actividad || '') && esPrestacionPresencial(actividad);
 }
 
+// % consulta nueva programado frente a la meta de CNE de cada especialidad (grupos ministeriales).
+// Con varias especialidades la meta del conjunto es el promedio de sus metas ponderado por los
+// cupos de consulta (nuevas + controles) de cada una.
+function cneVsMeta(bloques, espDe) {
+  const porEsp = new Map();
+  bloques.forEach((b) => {
+    const nueva = esConsultaNueva(b.actividad);
+    if (!nueva && !esConsultaControl(b.actividad)) return;
+    const esp = espDe(b);
+    if (!porEsp.has(esp)) porEsp.set(esp, { especialidad: esp, nuevas: 0, controles: 0 });
+    porEsp.get(esp)[nueva ? 'nuevas' : 'controles'] += cuposBloque(b);
+  });
+  const filas = [...porEsp.values()].map((f) => {
+    const total = f.nuevas + f.controles;
+    const m = metaCne(f.especialidad);
+    // Cupos de control que habría que pasar a nueva para llegar a la meta (mismo rendimiento).
+    const faltan = m && total ? Math.max(0, Math.ceil(m.meta * total - f.nuevas - 1e-9)) : 0;
+    return { ...f, total, pct: total ? f.nuevas / total : null, meta: m?.meta ?? null, grupo: m?.grupo ?? null, faltan };
+  }).sort((a, b) => b.total - a.total);
+  const conMeta = filas.filter((f) => f.meta !== null && f.total > 0);
+  const pesoMeta = conMeta.reduce((s, f) => s + f.total, 0);
+  const meta = pesoMeta ? conMeta.reduce((s, f) => s + f.meta * f.total, 0) / pesoMeta : null;
+  return { filas, meta };
+}
+
+// Propuesta para llegar a la meta de CNE de cada especialidad pasando controles presenciales a
+// consulta nueva, sin tocar horas, días ni horarios. Por especialidad, en cada paso se toma al
+// profesional con menor proporción de nuevas y su bloque de control más chico; si el bloque trae
+// más cupos de los que faltan, se divide (la primera parte pasa a nueva y el resto sigue control).
+function proponerMetaCne(bloques, espDe) {
+  const resultado = bloques.map((b) => ({ ...b }));
+  const cambios = [];
+  const actividadesNuevas = bloques.filter((b) => esConsultaNueva(b.actividad)).map((b) => b.actividad);
+  const masUsada = actividadesNuevas.sort((a, b) => actividadesNuevas.filter((x) => x === b).length - actividadesNuevas.filter((x) => x === a).length)[0]
+    || 'Consulta Nueva de especialidad Presencial';
+  const clave = (t) => (t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const nuevaPara = (actividadControl) => {
+    const candidata = clave(actividadControl.replace(/control/i, 'Nueva'));
+    return actividadesNuevas.find((a) => clave(a) === candidata) || masUsada;
+  };
+  const { filas } = cneVsMeta(bloques, espDe);
+  filas.filter((f) => f.faltan > 0).forEach((f) => {
+    let faltan = f.faltan;
+    const delaEsp = () => resultado.filter((b) => espDe(b) === f.especialidad && !b.esTurno);
+    while (faltan > 0) {
+      const porProf = new Map();
+      delaEsp().forEach((b) => {
+        if (!esConsultaNueva(b.actividad) && !esConsultaControl(b.actividad)) return;
+        const p = porProf.get(b.profesionalId) || { n: 0, t: 0, controles: [] };
+        p.t += cuposBloque(b);
+        if (esConsultaNueva(b.actividad)) p.n += cuposBloque(b);
+        else if (cuposBloque(b) > 0) p.controles.push(b);
+        porProf.set(b.profesionalId, p);
+      });
+      const elegible = [...porProf.entries()].filter(([, p]) => p.controles.length)
+        .sort(([, a], [, b]) => a.n / a.t - b.n / b.t || b.t - a.t)[0];
+      if (!elegible) break;
+      const bloque = elegible[1].controles.sort((a, b) => cuposBloque(a) - cuposBloque(b) || a.inicioMin - b.inicioMin)[0];
+      const cupos = cuposBloque(bloque);
+      const actividadNueva = nuevaPara(bloque.actividad);
+      const minutosNecesarios = (faltan * 60) / (bloque.rendimiento || 1);
+      const idx = resultado.indexOf(bloque);
+      if (cupos > faltan && Number.isInteger(minutosNecesarios) && minutosNecesarios < bloque.duracionMin) {
+        // Se divide el bloque: la primera parte pasa a nueva y el resto sigue como control.
+        const parteNueva = { ...bloque, id: `${bloque.id}-propuesta`, actividad: actividadNueva, duracionMin: minutosNecesarios, __propuesta: true };
+        const parteControl = { ...bloque, inicioMin: bloque.inicioMin + minutosNecesarios, duracionMin: bloque.duracionMin - minutosNecesarios };
+        resultado.splice(idx, 1, parteNueva, parteControl);
+        cambios.push({ profesionalId: bloque.profesionalId, especialidad: f.especialidad, dia: bloque.dia, inicioMin: bloque.inicioMin, duracionMin: minutosNecesarios, desde: bloque.actividad, hacia: actividadNueva, cupos: faltan, dividido: true });
+        faltan = 0;
+      } else {
+        resultado[idx] = { ...bloque, actividad: actividadNueva, __propuesta: true };
+        cambios.push({ profesionalId: bloque.profesionalId, especialidad: f.especialidad, dia: bloque.dia, inicioMin: bloque.inicioMin, duracionMin: bloque.duracionMin, desde: bloque.actividad, hacia: actividadNueva, cupos, dividido: false });
+        faltan -= cupos;
+      }
+    }
+  });
+  return { bloques: resultado, cambios };
+}
+
 // Horas, cupos y rendimiento (cupos/hora) logrado por cada prestación que sí lleva rendimiento
 function rendimientoPorPrestacion(bloques) {
   const map = {};
@@ -4598,7 +4797,226 @@ function rendimientoPorPrestacion(bloques) {
     .sort((a, b) => b.horas - a.horas);
 }
 
-function ResumenAgendaTab({ profesionales: profesionalesTodos, bloques: bloquesTodosRaw, proyeccionTurno, servicio }) {
+const SIN_ESPECIALIDAD = 'Sin especialidad';
+const pctNuevaDe = (bloques) => {
+  const n = bloques.filter((b) => esConsultaNueva(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0);
+  const c = bloques.filter((b) => esConsultaControl(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0);
+  return n + c ? n / (n + c) : 0;
+};
+const pctMeta = (fraccion) => `${Math.round(fraccion * 1000) / 10}%`.replace('.', ',');
+
+// Proyección de producción de la agenda con la lógica de la planilla Minsal: por fila (profesional ×
+// contrato × actividad) ROUND(horas semanales / 7 × rendimiento × días laborales del semestre según
+// la hoja RRHH). La calcula el servidor desde el Resumen Programación en vivo: se actualiza sola.
+function ProyeccionProduccionAgenda({ periodo, servicio, nombresVisibles = null }) {
+  const [datos, setDatos] = useState(null);
+  const [error, setError] = useState('');
+  const [abiertos, setAbiertos] = useState([]);
+  const [vista, setVista] = useState('profesional'); // profesional | actividad
+  useEffect(() => {
+    if (!servicio) return undefined;
+    let cancelado = false;
+    let id = null;
+    const cargar = async () => {
+      try {
+        const d = await fetchProyeccionAgenda({ periodo, servicio });
+        if (cancelado) return;
+        setDatos(d); setError('');
+        id = setTimeout(cargar, d.calculando ? 8000 : 30000);
+      } catch (e) {
+        if (cancelado) return;
+        setError(/403|autorizado/i.test(e.message || '') ? '' : (e.message || 'No se pudo calcular la proyección.'));
+        id = setTimeout(cargar, 60000);
+      }
+    };
+    setDatos(null);
+    cargar();
+    return () => { cancelado = true; clearTimeout(id); };
+  }, [periodo, servicio]);
+
+  if (!servicio || (!datos && !error)) {
+    return (
+      <div>
+        <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Proyección de producción anual</div>
+        <div className="text-xs text-slate-400 flex items-center gap-1.5"><Loader2 size={12} className="animate-spin" /> Calculando con la lógica de la planilla Minsal…</div>
+      </div>
+    );
+  }
+  if (error) return <div className="text-xs text-[#DC2626]">Proyección de producción: {error}</div>;
+
+  const num = (v) => (typeof v === 'number' ? v : 0);
+  const filas = datos.filas.filter((f) => !nombresVisibles || nombresVisibles.has(String(f.nombreAgenda || '').trim().toLowerCase()));
+  const total1 = filas.reduce((s, f) => s + num(f.prod1), 0);
+  const total2 = filas.reduce((s, f) => s + num(f.prod2), 0);
+  const sinContrato = [...new Set(filas.filter((f) => !f.existeSirh).map((f) => f.nombreAgenda))];
+  const fmt = (v) => (v ? Math.round(v).toLocaleString('es-CL') : '–');
+  const fmtH = (v) => (Math.round(v * 10) / 10).toLocaleString('es-CL');
+
+  const agrupar = (claveDe) => {
+    const m = new Map();
+    for (const f of filas) {
+      const k = claveDe(f);
+      if (!m.has(k)) m.set(k, { clave: k, horas: 0, p1: 0, p2: 0, sinContrato: false, filas: [] });
+      const g = m.get(k);
+      g.horas += num(f.horas); g.p1 += num(f.prod1); g.p2 += num(f.prod2);
+      if (!f.existeSirh) g.sinContrato = true;
+      g.filas.push(f);
+    }
+    return [...m.values()];
+  };
+  const porProfesional = agrupar((f) => f.nombreAgenda).sort((a, b) => (b.p1 + b.p2) - (a.p1 + a.p2) || a.clave.localeCompare(b.clave, 'es'));
+  const porActividad = agrupar((f) => `${f.actividad}|||${f.proceso}`)
+    .map((g) => ({ ...g, actividad: g.filas[0].actividad, proceso: g.filas[0].proceso, rend: g.filas.some((f) => typeof f.rend === 'number') ? g.filas.reduce((s, f) => s + num(f.rend) * num(f.horas), 0) / (g.filas.filter((f) => typeof f.rend === 'number').reduce((s, f) => s + num(f.horas), 0) || 1) : null }))
+    .sort((a, b) => (b.p1 + b.p2) - (a.p1 + a.p2) || b.horas - a.horas);
+  // Por profesional, las filas de la misma actividad (repartidas entre contratos) se juntan.
+  const actividadesDe = (g) => {
+    const m = new Map();
+    for (const f of g.filas) {
+      const k = `${f.actividad}|||${f.proceso}`;
+      if (!m.has(k)) m.set(k, { actividad: f.actividad, proceso: f.proceso, horas: 0, p1: 0, p2: 0, rends: [], sinContrato: false });
+      const a = m.get(k);
+      a.horas += num(f.horas); a.p1 += num(f.prod1); a.p2 += num(f.prod2);
+      if (typeof f.rend === 'number') a.rends.push(f.rend);
+      if (!f.existeSirh) a.sinContrato = true;
+    }
+    return [...m.values()].sort((a, b) => (b.p1 + b.p2) - (a.p1 + a.p2) || b.horas - a.horas);
+  };
+  const th = 'px-3 py-2 font-medium';
+  const conProduccion = porActividad.filter((a) => a.p1 + a.p2 > 0);
+
+  return (
+    <div>
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+        <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Proyección de producción anual {datos.periodo}</div>
+        <div className="flex items-center gap-2">
+          <span className={`text-[10px] rounded-full px-2 py-0.5 ${datos.calculando ? 'bg-amber-50 text-amber-700' : 'bg-[#EBF5F2] text-[#2F6C5D]'}`} title="Se recalcula sola cuando cambia la agenda o la Dotación">
+            {datos.calculando ? 'Incorporando cambios…' : 'En vivo'}
+          </span>
+          <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden">
+            {[['profesional', 'Por profesional'], ['actividad', 'Por actividad']].map(([v, t]) => (
+              <button key={v} onClick={() => setVista(v)} className={`text-[11px] px-2.5 py-1 ${vista === v ? 'bg-[#4C7C74] text-white' : 'bg-white text-slate-600'}`}>{t}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-3 gap-3 mb-3">
+        {[['Producción anual', total1 + total2], ['1er semestre', total1], ['2º semestre', total2]].map(([t, v]) => (
+          <div key={t} className="bg-white rounded-xl border border-slate-200 p-3">
+            <div className="text-[11px] text-slate-500">{t}</div>
+            <div className="text-xl font-semibold text-[#2F6C5D] mt-0.5 tabular-nums">{fmt(v)}</div>
+          </div>
+        ))}
+      </div>
+      {sinContrato.length > 0 && (
+        <div className="text-[11px] text-[#B6522F] bg-[#FBEEE8] border border-[#F2D9CC] rounded-lg px-3 py-1.5 mb-2">
+          Sin contrato en la hoja RRHH (no proyectan producción, igual que en la planilla): {sinContrato.join('; ')}
+        </div>
+      )}
+      {filas.length === 0 ? (
+        <div className="text-xs text-slate-400 italic">Sin filas para proyectar (profesionales sin RUT o sin actividades en esta agenda).</div>
+      ) : vista === 'profesional' ? (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 text-slate-500">
+              <tr>
+                <th className={`${th} text-left`}>Profesional / actividad</th>
+                <th className={`${th} text-right`}>Horas sem.</th>
+                <th className={`${th} text-right`}>Rend.</th>
+                <th className={`${th} text-right`}>1er sem</th>
+                <th className={`${th} text-right`}>2º sem</th>
+                <th className={`${th} text-right`}>Anual</th>
+              </tr>
+            </thead>
+            <tbody>
+              {porProfesional.map((g) => {
+                const abierto = abiertos.includes(g.clave);
+                return (
+                  <React.Fragment key={g.clave}>
+                    <tr className="border-t border-slate-100 hover:bg-slate-50 cursor-pointer" onClick={() => setAbiertos((a) => (abierto ? a.filter((x) => x !== g.clave) : [...a, g.clave]))}>
+                      <td className="px-3 py-1.5 text-slate-700 font-medium">
+                        <ChevronDown size={12} className={`inline mr-1 text-slate-400 transition-transform ${abierto ? '' : '-rotate-90'}`} />
+                        {g.clave}
+                        {g.sinContrato && <span className="ml-1.5 text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Falta contrato</span>}
+                      </td>
+                      <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{fmtH(g.horas)}</td>
+                      <td />
+                      <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{fmt(g.p1)}</td>
+                      <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{fmt(g.p2)}</td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-slate-800 tabular-nums">{fmt(g.p1 + g.p2)}</td>
+                    </tr>
+                    {abierto && actividadesDe(g).map((a) => (
+                      <tr key={`${a.actividad}|${a.proceso}`} className="bg-[#FAFCFB] text-slate-500">
+                        <td className="pl-8 pr-3 py-1">{a.actividad} <span style={{ color: COLOR_PROCESO[a.proceso] }}>· {a.proceso}</span></td>
+                        <td className="px-3 py-1 text-right tabular-nums">{fmtH(a.horas)}</td>
+                        <td className="px-3 py-1 text-right tabular-nums">{a.rends.length ? (Math.round((a.rends.reduce((s, r) => s + r, 0) / a.rends.length) * 100) / 100).toLocaleString('es-CL') : '–'}</td>
+                        <td className="px-3 py-1 text-right tabular-nums">{fmt(a.p1)}</td>
+                        <td className="px-3 py-1 text-right tabular-nums">{fmt(a.p2)}</td>
+                        <td className="px-3 py-1 text-right tabular-nums font-medium text-slate-600">{fmt(a.p1 + a.p2)}</td>
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+            <tfoot className="bg-[#EBF5F2] font-semibold text-[#1F4F45]">
+              <tr>
+                <td className="px-3 py-1.5">Total agenda</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmtH(porProfesional.reduce((s, g) => s + g.horas, 0))}</td>
+                <td />
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmt(total1)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmt(total2)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmt(total1 + total2)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 text-slate-500">
+              <tr>
+                <th className={`${th} text-left`}>Actividad</th>
+                <th className={`${th} text-left`}>Proceso</th>
+                <th className={`${th} text-right`}>Horas sem.</th>
+                <th className={`${th} text-right`}>Rend. prom.</th>
+                <th className={`${th} text-right`}>1er sem</th>
+                <th className={`${th} text-right`}>2º sem</th>
+                <th className={`${th} text-right`}>Anual</th>
+              </tr>
+            </thead>
+            <tbody>
+              {conProduccion.map((a) => (
+                <tr key={a.clave} className="border-t border-slate-100">
+                  <td className="px-3 py-1.5 text-slate-700">{a.actividad}</td>
+                  <td className="px-3 py-1.5" style={{ color: COLOR_PROCESO[a.proceso] }}>{a.proceso}</td>
+                  <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{fmtH(a.horas)}</td>
+                  <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{a.rend != null ? (Math.round(a.rend * 100) / 100).toLocaleString('es-CL') : '–'}</td>
+                  <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{fmt(a.p1)}</td>
+                  <td className="px-3 py-1.5 text-right text-slate-600 tabular-nums">{fmt(a.p2)}</td>
+                  <td className="px-3 py-1.5 text-right font-semibold text-slate-800 tabular-nums">{fmt(a.p1 + a.p2)}</td>
+                </tr>
+              ))}
+              {conProduccion.length === 0 && <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-400 italic">Ninguna actividad con rendimiento proyecta producción.</td></tr>}
+            </tbody>
+            <tfoot className="bg-[#EBF5F2] font-semibold text-[#1F4F45]">
+              <tr>
+                <td className="px-3 py-1.5" colSpan={4}>Total agenda</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmt(total1)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmt(total2)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{fmt(total1 + total2)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+      <div className="text-[11px] text-slate-400 mt-1.5">
+        Misma lógica de la planilla Minsal: producción = horas semanales ÷ 7 × rendimiento × días laborales del semestre del contrato (hoja RRHH de Dotación). Incluye los ajustes de turno y rotación. Profesionales sin RUT en la agenda no se proyectan.
+      </div>
+    </div>
+  );
+}
+
+function ResumenAgendaTab({ periodo = null, profesionales: profesionalesTodos, bloques: bloquesTodosRaw, proyeccionTurno, servicio, espDeBloque = () => SIN_ESPECIALIDAD, espsDeProf = () => new Set(), especialidadesAgenda = [], filtroEspecialidades = [], onFiltroEspecialidades = () => {}, propuesta = null }) {
   const [seleccion, setSeleccion] = useState([]); // [{ proceso, actividad }] — se pueden combinar varias prestaciones
   const [seleccionProfMapa, setSeleccionProfMapa] = useState([]); // claves de profesionales para armar el mapa de calor
   const [filtroBecados, setFiltroBecados] = useState('todos'); // 'todos' | 'sin' | 'solo'
@@ -4654,13 +5072,16 @@ function ResumenAgendaTab({ profesionales: profesionalesTodos, bloques: bloquesT
     if (filtroBecados !== 'todos' && (filtroBecados === 'solo' ? !p.nivelFormacion : p.nivelFormacion)) return false;
     if (filtroTiposProfesional.length > 0 && !filtroTiposProfesional.includes(p.tipo || 'Sin tipo')) return false;
     if (filtroProfesional !== 'todos' && p.id !== filtroProfesional) return false;
+    if (filtroEspecialidades.length > 0 && ![...espsDeProf(p)].some((e) => filtroEspecialidades.includes(e))) return false;
     return true;
   });
   const idsFiltrados = new Set(profesionales.map((p) => p.id));
-  const sinFiltrosActivos = filtroBecados === 'todos' && filtroTiposProfesional.length === 0 && filtroProfesional === 'todos';
+  const sinFiltrosActivos = filtroBecados === 'todos' && filtroTiposProfesional.length === 0 && filtroProfesional === 'todos' && filtroEspecialidades.length === 0;
+  // Con filtro de especialidad cuentan solo los bloques de esa especialidad (un profesional con
+  // varias aporta solo lo que programa en la elegida).
   const bloques = sinFiltrosActivos
     ? bloquesTodos
-    : bloquesTodos.filter((b) => idsFiltrados.has(b.profesionalId));
+    : bloquesTodos.filter((b) => idsFiltrados.has(b.profesionalId) && (filtroEspecialidades.length === 0 || filtroEspecialidades.includes(espDeBloque(b))));
   const horas = horasDesdeBloquesProf(bloques);
   const totalHrs = totalHorasAgenda(horas);
   const porProceso = PROCESOS_CAT.map((p) => ({ proceso: p, horas: horas[p] || 0 }));
@@ -4687,6 +5108,9 @@ function ResumenAgendaTab({ profesionales: profesionalesTodos, bloques: bloquesT
   const cuposNuevas = bloques.filter((b) => esConsultaNueva(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0);
   const cuposControles = bloques.filter((b) => esConsultaControl(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0);
   const pctConsultaNueva = cuposNuevas + cuposControles > 0 ? Math.round((cuposNuevas / (cuposNuevas + cuposControles)) * 100) : null;
+  const cne = cneVsMeta(bloques, espDeBloque);
+  const cumpleMeta = cne.meta !== null && cuposNuevas + cuposControles > 0 && cuposNuevas / (cuposNuevas + cuposControles) + 1e-9 >= cne.meta;
+  const nombreProf = (id) => profesionalesTodos.find((p) => p.id === id)?.nombre || '';
 
   const rendimientoPrestaciones = rendimientoPorPrestacion(bloques);
 
@@ -4736,8 +5160,17 @@ function ResumenAgendaTab({ profesionales: profesionalesTodos, bloques: bloquesT
           )}
         </div>
       )}
-      {(hayBecados || tiposProfesional.length > 1 || profesionalesTodos.length > 1) && (
+      {(hayBecados || tiposProfesional.length > 1 || profesionalesTodos.length > 1 || especialidadesAgenda.length > 1) && (
         <div className="flex items-center gap-2 flex-wrap">
+          {especialidadesAgenda.length > 1 && (
+            <FiltroMultiServicio
+              servicios={especialidadesAgenda}
+              seleccionados={filtroEspecialidades.filter((e) => especialidadesAgenda.includes(e))}
+              onCambiar={onFiltroEspecialidades}
+              textoTodos="Todas las especialidades"
+              plural="especialidades"
+            />
+          )}
           {hayBecados && (
             <>
               <span className="text-[11px] text-slate-500">Profesionales:</span>
@@ -4792,12 +5225,92 @@ function ResumenAgendaTab({ profesionales: profesionalesTodos, bloques: bloquesT
             <div className="text-xl font-semibold text-slate-800 mt-0.5">{s.value}</div>
           </div>
         ))}
-        <div className="bg-white rounded-xl border border-slate-200 p-3">
+        <div className={`bg-white rounded-xl border p-3 ${cne.meta === null || pctConsultaNueva === null ? 'border-slate-200' : cumpleMeta ? 'border-[#4C7C74]' : 'border-[#DC2626]'}`}>
           <div className="text-[11px] text-slate-500">% Consulta Nueva</div>
-          <div className="text-xl font-semibold text-slate-800 mt-0.5">{pctConsultaNueva === null ? '—' : `${pctConsultaNueva}%`}</div>
+          <div className="text-xl font-semibold text-slate-800 mt-0.5">
+            {pctConsultaNueva === null ? '—' : `${pctConsultaNueva}%`}
+            {cne.meta !== null && (
+              <span className={`ml-1.5 text-xs font-semibold ${cumpleMeta ? 'text-[#4C7C74]' : 'text-[#DC2626]'}`}>meta {pctMeta(cne.meta)}</span>
+            )}
+          </div>
           <div className="text-[10px] text-slate-400 mt-0.5">{cuposNuevas} nuevas / {cuposControles} controles</div>
         </div>
       </div>
+
+      {cne.filas.length > 0 && (cne.filas.length > 1 || cne.meta !== null) && (
+        <div>
+          <div className="text-sm font-semibold text-slate-800 mb-1">CNE programado vs meta por especialidad</div>
+          <div className="text-[11px] text-slate-500 mb-2">Meta según grupos de exigencia de cumplimiento de CNE. Solo consultas presenciales (nuevas + controles), en cupos semanales.</div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-500 border-b border-slate-200">
+                  <th className="py-1.5 pr-3 font-medium">Especialidad</th>
+                  <th className="py-1.5 px-2 font-medium text-right">Nuevas</th>
+                  <th className="py-1.5 px-2 font-medium text-right">Controles</th>
+                  <th className="py-1.5 px-2 font-medium text-right">% nueva</th>
+                  <th className="py-1.5 px-2 font-medium text-right">Meta</th>
+                  <th className="py-1.5 pl-2 font-medium text-right">Para llegar a la meta</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cne.filas.map((f) => {
+                  const cumple = f.meta !== null && f.pct !== null && f.pct + 1e-9 >= f.meta;
+                  return (
+                    <tr key={f.especialidad} className="border-b border-slate-100">
+                      <td className="py-1.5 pr-3 text-slate-700">{f.especialidad}{f.grupo && <span className="text-slate-400"> · grupo {f.grupo}</span>}</td>
+                      <td className="py-1.5 px-2 text-right">{f.nuevas}</td>
+                      <td className="py-1.5 px-2 text-right">{f.controles}</td>
+                      <td className={`py-1.5 px-2 text-right font-semibold ${f.meta === null ? 'text-slate-700' : cumple ? 'text-[#4C7C74]' : 'text-[#DC2626]'}`}>{f.pct === null ? '—' : pctMeta(f.pct)}</td>
+                      <td className="py-1.5 px-2 text-right text-slate-600">{f.meta === null ? 'Sin meta' : pctMeta(f.meta)}</td>
+                      <td className="py-1.5 pl-2 text-right text-slate-600">{f.meta === null ? '—' : cumple ? 'Cumple' : `${f.faltan} control${f.faltan === 1 ? '' : 'es'} → nueva`}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {propuesta && (
+        <div>
+          <div className="text-sm font-semibold text-slate-800 mb-1">Cambios propuestos</div>
+          {propuesta.cambios.length === 0 ? (
+            <div className="text-xs text-slate-500">La agenda ya cumple la meta de CNE en todas sus especialidades: no se proponen cambios.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-left text-slate-500 border-b border-slate-200">
+                    <th className="py-1.5 pr-3 font-medium">Profesional</th>
+                    <th className="py-1.5 px-2 font-medium">Especialidad</th>
+                    <th className="py-1.5 px-2 font-medium">Día</th>
+                    <th className="py-1.5 px-2 font-medium">Horario</th>
+                    <th className="py-1.5 px-2 font-medium">Actual</th>
+                    <th className="py-1.5 px-2 font-medium">Propuesta</th>
+                    <th className="py-1.5 pl-2 font-medium text-right">Cupos</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {propuesta.cambios.map((c, i) => (
+                    <tr key={i} className="border-b border-slate-100">
+                      <td className="py-1.5 pr-3 text-slate-700">{nombreProf(c.profesionalId)}</td>
+                      <td className="py-1.5 px-2 text-slate-600">{c.especialidad}</td>
+                      <td className="py-1.5 px-2 text-slate-600">{c.dia}</td>
+                      <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">{hhmmDesdeMin(c.inicioMin)}–{hhmmDesdeMin(c.inicioMin + c.duracionMin)}{c.dividido && <span className="text-slate-400"> (parte del bloque)</span>}</td>
+                      <td className="py-1.5 px-2 text-slate-600">{c.desde}</td>
+                      <td className="py-1.5 px-2 text-[#4C7C74] font-medium">{c.hacia}</td>
+                      <td className="py-1.5 pl-2 text-right">{c.cupos}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="text-[11px] text-slate-400 mt-1.5">Mismo profesional, día, horario y rendimiento: no cambian las horas ni el total de cupos de consulta, solo la proporción entre nuevas y controles.</div>
+        </div>
+      )}
 
       <div>
         <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Horas por proceso</div>
@@ -4936,6 +5449,14 @@ function ResumenAgendaTab({ profesionales: profesionalesTodos, bloques: bloquesT
           </table>
         </div>
       </div>
+
+      {!propuesta && (
+        <ProyeccionProduccionAgenda
+          periodo={periodo}
+          servicio={servicio}
+          nombresVisibles={sinFiltrosActivos ? null : new Set(profesionales.map((p) => String(p.nombre || '').trim().toLowerCase()))}
+        />
+      )}
 
       <div>
         <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-2">Rendimiento por prestación</div>
@@ -5834,10 +6355,13 @@ function agendaDelReferente(agenda, role) {
   return role === 'referente_programacion' && !!agenda?.sinJefeAsignado && ['borrador', 'rechazada'].includes(agenda.estado);
 }
 
-function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, onGuardarEspecialidades, onEspecialidadBloque, puedeVincularRut = false, onVincularRut, titulo, subtitulo, estado, role, gestionaReferente = false, esNueva, especialidad, servicioId, agendaId, vigenciaDesde, vigenciaHasta, profesionales, bloques, cnePct, atenciones, onEditarCne, onEditarAtenciones, onDescartar, onGuardarBorrador, onCerrar, onEnviar, onAgregarProfesional, onEliminarProfesional, onRenombrarProfesional, onLimpiarProfesional, onAgregarBloque, onAgregarTurno, onEditarBloque, onEliminarBloque }) {
+function EditorProgramacion({ periodo = null, onGuardarRotacion, puedeEspecialidades = false, onGuardarEspecialidades, onEspecialidadBloque, puedeVincularRut = false, onVincularRut, titulo, subtitulo, estado, role, gestionaReferente = false, esNueva, especialidad, servicioId, agendaId, vigenciaDesde, vigenciaHasta, profesionales, bloques, cnePct, atenciones, onEditarCne, onEditarAtenciones, onDescartar, onGuardarBorrador, onCerrar, onEnviar, onAgregarProfesional, onEliminarProfesional, onRenombrarProfesional, onLimpiarProfesional, onAgregarBloque, onAgregarTurno, onEditarBloque, onEliminarBloque }) {
   const [activoId, setActivoId] = useState(profesionales[0]?.id || null);
+  const anchoLista = useAnchoGuardado('editor:lista-profesionales', 192, 140, 480);
   const [dialogo, setDialogo] = useState(null);
   const [soloBecados, setSoloBecados] = useState(false);
+  const [filtroEsp, setFiltroEsp] = useState([]); // [] = todas las especialidades
+  const [verPropuestaCne, setVerPropuestaCne] = useState(false);
   const [roster, setRoster] = useState(null);
 
   useEffect(() => {
@@ -5885,7 +6409,24 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
   }
   const soloLectura = !(role === 'jefe_servicio' && estado === 'borrador') && !gestionaReferente && !modoCorreccion;
   const hayBecados = profesionales.some((p) => p.nivelFormacion);
-  const profesionalesListados = soloBecados ? profesionales.filter((p) => p.nivelFormacion) : profesionales;
+  // Subespecialidades de la agenda: la de cada bloque (o la del profesional, o la del servicio).
+  // El filtro se comparte entre la lista de la izquierda y el resumen general.
+  const espPorProf = new Map(profesionales.map((p) => [p.id, p.especialidad || especialidad || '']));
+  const espDeBloque = (b) => b.especialidad || espPorProf.get(b.profesionalId) || especialidad || SIN_ESPECIALIDAD;
+  const espsDeProf = (p) => new Set([
+    p.especialidad || especialidad || SIN_ESPECIALIDAD,
+    ...(p.otrasEspecialidades || []),
+    ...bloques.filter((b) => b.profesionalId === p.id).map(espDeBloque),
+  ]);
+  const especialidadesAgenda = Array.from(new Set(profesionales.flatMap((p) => [...espsDeProf(p)]))).sort((a, b) => a.localeCompare(b));
+  // Meta de CNE de la agenda completa y propuesta para cumplirla (solo vista, no se guarda).
+  const cneAgenda = cneVsMeta(bloques, espDeBloque);
+  const propuestaCne = verPropuestaCne && cneAgenda.meta !== null ? proponerMetaCne(bloques, espDeBloque) : null;
+  const profesionalesListados = profesionales.filter((p) => {
+    if (soloBecados && !p.nivelFormacion) return false;
+    if (filtroEsp.length > 0 && ![...espsDeProf(p)].some((e) => filtroEsp.includes(e))) return false;
+    return true;
+  });
   // Topes de horario por profesional (bloques que se superponen el mismo día).
   const topesAgenda = useMemo(() => detectarTopes(bloques), [bloques]);
   const topesPorProfesional = useMemo(() => {
@@ -5926,6 +6467,15 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 ml-auto">
+          {activoId === '__resumen__' && cneAgenda.meta !== null && (
+            <button
+              onClick={() => setVerPropuestaCne((v) => !v)}
+              className={`flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border ${verPropuestaCne ? 'bg-[#4C7C74] text-white border-[#4C7C74]' : 'text-[#4C7C74] border-[#4C7C74] hover:bg-[#EBF5F2]'}`}
+              title="Muestra el resumen como quedaría si se pasan controles a consulta nueva hasta cumplir la meta de CNE de cada especialidad. No modifica la agenda."
+            >
+              {verPropuestaCne ? 'Volver a la agenda actual' : 'Propuesta meta CNE'}
+            </button>
+          )}
           {activoId === '__resumen__' && (
             <button
               onClick={() => window.print()}
@@ -5973,7 +6523,7 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
       </div>
 
       <div className="flex-1 flex overflow-hidden bg-white print-reset-ancestor">
-        <div className="w-36 md:w-48 shrink-0 border-r border-slate-200 bg-white overflow-y-auto py-2 no-imprimir">
+        <div className="shrink-0 border-r border-slate-200 bg-white overflow-y-auto py-2 no-imprimir" style={{ width: anchoLista.ancho }}>
           <button
             onClick={() => setActivoId('__resumen__')}
             className={`w-full flex items-center gap-1.5 text-left px-3 py-2 border-l-2 transition-colors ${activoId === '__resumen__' ? 'bg-[#EBF5F2] border-[#4C7C74] text-slate-800 font-semibold' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}
@@ -6002,6 +6552,23 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
               <input type="checkbox" checked={soloBecados} onChange={(e) => setSoloBecados(e.target.checked)} />
               Solo becados
             </label>
+          )}
+          {especialidadesAgenda.length > 1 && (
+            <div className="px-3 pb-1.5">
+              <select
+                value={filtroEsp.length === 0 ? '__todas__' : filtroEsp.length === 1 ? filtroEsp[0] : '__varias__'}
+                onChange={(e) => setFiltroEsp(e.target.value === '__todas__' ? [] : [e.target.value])}
+                className="w-full text-[10px] rounded border border-slate-300 px-1 py-1 bg-white text-slate-600"
+                title="Filtrar por especialidad / subespecialidad"
+              >
+                <option value="__todas__">Todas las especialidades</option>
+                {filtroEsp.length > 1 && <option value="__varias__">{filtroEsp.length} especialidades</option>}
+                {especialidadesAgenda.map((esp) => <option key={esp} value={esp}>{esp}</option>)}
+              </select>
+            </div>
+          )}
+          {profesionalesListados.length === 0 && (
+            <div className="px-3 py-2 text-[10px] text-slate-400 italic">Ningún profesional con ese filtro.</div>
           )}
           {profesionalesListados.map((p) => (
             <div key={p.id} className={`group flex items-center border-l-2 transition-colors ${p.id === activoId ? 'bg-[#EBF5F2] border-[#4C7C74]' : 'border-transparent hover:bg-slate-50'}`}>
@@ -6063,18 +6630,33 @@ function EditorProgramacion({ onGuardarRotacion, puedeEspecialidades = false, on
           )}
         </div>
 
+        <AsaAncho control={anchoLista} className="-ml-1" />
         <div className="flex-1 min-w-0 overflow-y-auto p-3 md:p-5 bg-white print-reset-ancestor">
           {activoId === '__resumen__' ? (
             <div id="resumen-imprimible">
               <div className="hidden print:block mb-4">
-                <div className="text-base font-semibold text-slate-800">Resumen general — {titulo}</div>
-                <div className="text-xs text-slate-500">{subtitulo} · Comprobante generado el {new Date().toLocaleDateString('es-CL', { day: '2-digit', month: 'long', year: 'numeric' })}</div>
+                <div className="text-base font-semibold text-slate-800">{propuestaCne ? 'Propuesta de ajuste de CNE' : 'Resumen general'} — {titulo}</div>
+                <div className="text-xs text-slate-500">{subtitulo} · {propuestaCne ? 'Propuesta' : 'Comprobante'} generada el {new Date().toLocaleDateString('es-CL', { day: '2-digit', month: 'long', year: 'numeric' })}</div>
               </div>
+              {propuestaCne && (
+                <div className="mb-4 rounded-lg border border-[#4C7C74] bg-[#EBF5F2] px-3 py-2 text-xs text-slate-700">
+                  <strong>Propuesta — no modifica la agenda.</strong> Resumen de cómo quedaría la agenda pasando controles presenciales a consulta nueva hasta cumplir la meta de CNE de cada especialidad
+                  ({propuestaCne.cambios.reduce((s, c) => s + c.cupos, 0)} cupo{propuestaCne.cambios.reduce((s, c) => s + c.cupos, 0) === 1 ? '' : 's'} semanales en {propuestaCne.cambios.length} bloque{propuestaCne.cambios.length === 1 ? '' : 's'}).
+                  Actual: {pctMeta(pctNuevaDe(bloques))} de consulta nueva · Propuesta: {pctMeta(pctNuevaDe(propuestaCne.bloques))} · Meta: {pctMeta(cneAgenda.meta)}.
+                </div>
+              )}
               <ResumenAgendaTab
                 profesionales={profesionales}
-                bloques={bloques}
+                bloques={propuestaCne ? propuestaCne.bloques : bloques}
+                propuesta={propuestaCne}
                 proyeccionTurno={roster?.proyeccion}
                 servicio={titulo}
+                periodo={periodo}
+                espDeBloque={espDeBloque}
+                espsDeProf={espsDeProf}
+                especialidadesAgenda={especialidadesAgenda}
+                filtroEspecialidades={filtroEsp}
+                onFiltroEspecialidades={setFiltroEsp}
               />
             </div>
           ) : activoId === '__turno__' ? (
@@ -6763,7 +7345,7 @@ function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate,
                 {PROGRAMAS_AGENDA[programaFijo].etiqueta} <span className="text-[10px] text-slate-400">(tu jefatura)</span>
               </div>
             ) : (
-              <div className="mt-1 grid grid-cols-2 gap-1.5">
+              <div className="mt-1 grid grid-cols-3 gap-1.5">
                 {Object.entries(PROGRAMAS_AGENDA).map(([id, p]) => (
                   <button
                     key={id}
@@ -6776,7 +7358,7 @@ function NuevaAgendaModal({ servicio, jefeNombre, agendaBase, onClose, onCreate,
                 ))}
               </div>
             )}
-            <span className="block mt-1 text-[10px] text-slate-400 font-normal">Una unidad puede tener la programación médica y la de enfermería, cada una con su propia jefatura.</span>
+            <span className="block mt-1 text-[10px] text-slate-400 font-normal">Una unidad puede tener la programación médica, la de enfermería y la de tecnología médica, cada una con su propia jefatura.</span>
             {yaTieneEsta && (
               <span className="block mt-1 text-[11px] text-amber-700 font-normal">Esta unidad ya tiene una {PROGRAMAS_AGENDA[programa].etiqueta.toLowerCase()} {periodo}: se creará una segunda.</span>
             )}
@@ -6963,7 +7545,632 @@ function FiltroMultiServicio({ servicios, seleccionados, onCambiar, textoTodos =
   );
 }
 
-function ResumenDashboardTab({ agendas, periodo, periodos = [] }) {
+// "Resumen Programación" calculado por el sistema con las fórmulas de la planilla Minsal (misma
+// grilla que la hoja de la planilla) y, a pedido, el detalle por fila con las columnas calculadas.
+const colNumero = (col) => [...col].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+const colLetra = (n) => { let s = ''; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; };
+const parteRef = (ref) => { const m = ref.match(/^([A-Z]+)(\d+)$/); return { c: colNumero(m[1]), f: Number(m[2]) }; };
+
+function formatoCeldaPlanilla(celda) {
+  if (!celda) return '';
+  const { v, z } = celda;
+  if (typeof v !== 'number') return v == null ? '' : String(v);
+  if (z && z.includes('%')) return `${(v * 100).toLocaleString('es-CL', { maximumFractionDigits: z.includes('.0') ? 1 : 0 })}%`;
+  if (z && z.includes('#,##0')) return Math.round(v) === 0 ? '-' : Math.round(v).toLocaleString('es-CL');
+  return (Math.round(v * 10) / 10).toLocaleString('es-CL');
+}
+
+function GrillaPlanilla({ grilla }) {
+  const [desde, hasta] = grilla.ref.split(':').map(parteRef);
+  // Celdas combinadas: la de arriba a la izquierda abarca el rango; las demás no se dibujan.
+  const abarca = new Map();
+  const cubiertas = new Set();
+  for (const m of grilla.merges || []) {
+    const [a, b] = m.split(':').map(parteRef);
+    abarca.set(`${colLetra(a.c)}${a.f}`, { rowSpan: b.f - a.f + 1, colSpan: b.c - a.c + 1 });
+    for (let f = a.f; f <= b.f; f += 1) for (let c = a.c; c <= b.c; c += 1) if (f !== a.f || c !== a.c) cubiertas.add(`${colLetra(c)}${f}`);
+  }
+  // Columnas vacías de separación (S, T, V, ...): angostas.
+  const usadas = new Set(Object.keys(grilla.celdas).map((r) => parteRef(r).c));
+  const filas = [];
+  for (let f = desde.f; f <= hasta.f; f += 1) {
+    const tds = [];
+    for (let c = desde.c; c <= hasta.c; c += 1) {
+      const ref = `${colLetra(c)}${f}`;
+      if (cubiertas.has(ref)) continue;
+      const celda = grilla.celdas[ref];
+      const texto = formatoCeldaPlanilla(celda);
+      const esTexto = celda && typeof celda.v === 'string';
+      const encabezado = esTexto && !celda.f;
+      const total = f === 79 && celda?.f;
+      const sp = abarca.get(ref) || {};
+      tds.push(
+        <td
+          key={ref}
+          rowSpan={sp.rowSpan}
+          colSpan={sp.colSpan}
+          title={ref}
+          className={`px-1.5 py-0.5 border border-slate-100 whitespace-nowrap ${!usadas.has(c) ? 'w-2 min-w-[8px] p-0 border-0' : ''} ${encabezado ? 'bg-[#F1F6F5] text-slate-700 font-medium' : ''} ${celda?.f && !esTexto ? 'text-right tabular-nums' : ''} ${total ? 'font-semibold bg-[#EBF5F2]' : ''} ${celda && /^#/.test(String(celda.v)) ? 'text-[#DC2626]' : ''}`}
+        >
+          {texto}
+        </td>,
+      );
+    }
+    filas.push(<tr key={f}>{tds}</tr>);
+  }
+  return (
+    <div className="overflow-auto max-h-[70vh] border border-slate-200 rounded-lg bg-white">
+      <table className="text-[11px] border-collapse"><tbody>{filas}</tbody></table>
+    </div>
+  );
+}
+
+function DetallePlanilla({ filas }) {
+  const [hoja, setHoja] = useState('medicos');
+  const [q, setQ] = useState('');
+  const [soloProblemas, setSoloProblemas] = useState(false);
+  const lista = (hoja === 'medicos' ? filas.medicos : filas.noMedicos) || [];
+  const clave = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const visibles = lista.filter((f) => (!q || clave(`${f.nombre} ${f.rut} ${f.grupo} ${f.actividad} ${f.proceso}`).includes(clave(q)))
+    && (!soloProblemas || !f.existeSirh || typeof f.idActividad !== 'number' || f.tipoPlanilla === 'No Encontrado' || Math.abs(f.deltaPlanilla) > 0.05));
+  const fmt = (v, d = 1) => (typeof v === 'number' ? (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('es-CL') : (v ?? ''));
+  const LIMITE = 400;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {[['medicos', `Programación Médica (${filas.medicos.length})`], ['noMedicos', `Programación No Médica (${filas.noMedicos.length})`]].map(([id, t]) => (
+          <button key={id} onClick={() => setHoja(id)} className={`text-xs px-2.5 py-1 rounded-lg border ${hoja === id ? 'border-[#4C7C74] bg-[#EBF5F2] text-[#2F6C5D] font-medium' : 'border-slate-300 text-slate-600 bg-white'}`}>{t}</button>
+        ))}
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar nombre, RUT, especialidad o actividad…" className="text-xs rounded-lg border border-slate-300 px-2.5 py-1 w-72" />
+        <label className="text-xs text-slate-600 inline-flex items-center gap-1.5">
+          <input type="checkbox" checked={soloProblemas} onChange={(e) => setSoloProblemas(e.target.checked)} />
+          Solo filas con observación
+        </label>
+        <span className="text-[11px] text-slate-400">{visibles.length} fila(s){visibles.length > LIMITE ? ` · se muestran las primeras ${LIMITE}` : ''}</span>
+      </div>
+      <div className="overflow-auto max-h-[60vh] border border-slate-200 rounded-lg bg-white">
+        <table className="text-[11px] w-full">
+          <thead className="bg-slate-50 text-slate-500 sticky top-0">
+            <tr>
+              {['Nombre', 'RUT', 'Corr.', 'Proceso', hoja === 'medicos' ? 'Especialidad' : 'Profesión', 'Actividad', 'Id_Act.', 'Horas', 'Rend.', 'Hrs contrato', 'Delta', 'Prod. 1 Sem', 'Prod. 2 Sem', 'Tipo'].map((h) => (
+                <th key={h} className="px-2 py-1 text-left font-medium whitespace-nowrap">{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visibles.slice(0, LIMITE).map((f, i) => (
+              <tr key={i} className="border-t border-slate-100">
+                <td className="px-2 py-0.5 whitespace-nowrap">{f.nombre}</td>
+                <td className="px-2 py-0.5">{f.rut}-{f.dv}</td>
+                <td className="px-2 py-0.5">{f.correlativo}</td>
+                <td className="px-2 py-0.5">{f.proceso}</td>
+                <td className="px-2 py-0.5">{f.grupo}</td>
+                <td className="px-2 py-0.5">{f.actividad}</td>
+                <td className={`px-2 py-0.5 ${typeof f.idActividad !== 'number' ? 'text-[#B6522F]' : ''}`}>{f.idActividad}</td>
+                <td className="px-2 py-0.5 text-right tabular-nums">{fmt(f.horas, 2)}</td>
+                <td className="px-2 py-0.5 text-right tabular-nums">{fmt(f.rend, 2)}</td>
+                <td className="px-2 py-0.5 text-right tabular-nums">{f.existeSirh ? fmt(f.horasContratoPlanilla) : ''}</td>
+                <td className={`px-2 py-0.5 text-right tabular-nums ${f.existeSirh && f.deltaPlanilla > 0.05 ? 'text-[#DC2626]' : f.existeSirh && f.deltaPlanilla < -0.05 ? 'text-[#B6522F]' : ''}`}>{f.existeSirh ? fmt(f.deltaPlanilla) : ''}</td>
+                <td className={`px-2 py-0.5 text-right tabular-nums ${typeof f.prod1 !== 'number' ? 'text-[#B6522F]' : ''}`}>{fmt(f.prod1, 0)}</td>
+                <td className={`px-2 py-0.5 text-right tabular-nums ${typeof f.prod2 !== 'number' ? 'text-[#B6522F]' : ''}`}>{fmt(f.prod2, 0)}</td>
+                <td className={`px-2 py-0.5 ${f.tipoPlanilla === 'No Encontrado' ? 'text-[#B6522F]' : ''}`}>{f.tipoPlanilla}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ── Pestaña "Resumen Programación" ──────────────────────────────────────────────────────────────
+// Misma lógica que la hoja "Resumen Programación" de la planilla Minsal, presentada por secciones.
+// El servidor la mantiene calculada y la recalcula solo cuando cambian agendas o Dotación; la
+// pantalla consulta cada poco si hay una versión nueva y se actualiza sola.
+const fmtEntero = (v) => (typeof v === 'number' && Math.round(v) !== 0 ? Math.round(v).toLocaleString('es-CL') : '–');
+const fmtPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v * 100)}%` : '–');
+function haceCuanto(iso, ahora) {
+  if (!iso) return '';
+  const seg = Math.max(0, Math.round((ahora - new Date(iso).getTime()) / 1000));
+  if (seg < 60) return 'recién';
+  const min = Math.round(seg / 60);
+  if (min < 60) return `hace ${min} min`;
+  return `a las ${new Date(iso).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}`;
+}
+const tituloCaso = (t) => String(t || '').trim().toLowerCase().replace(/(^|[\s(/-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Del|La|Las|Los|Y|E)\b/g, (m) => m.toLowerCase());
+
+function TarjetaIndicador({ titulo, valor, detalle, color = '#2F6C5D', children }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-3.5 flex flex-col gap-1 min-w-0" style={{ boxShadow: '0 1px 2px rgba(15,23,42,.04)' }}>
+      <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide truncate">{titulo}</div>
+      <div className="text-2xl font-semibold tabular-nums" style={{ color }}>{valor}</div>
+      {detalle && <div className="text-[11px] text-slate-500 leading-snug">{detalle}</div>}
+      {children}
+    </div>
+  );
+}
+
+function SeccionResumen({ titulo, subtitulo, acciones, children }) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-slate-100 bg-[#F8FBFA]">
+        <div>
+          <div className="text-sm font-semibold text-slate-800">{titulo}</div>
+          {subtitulo && <div className="text-[11px] text-slate-500">{subtitulo}</div>}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">{acciones}</div>
+      </div>
+      <div className="p-3">{children}</div>
+    </section>
+  );
+}
+
+function Segmentado({ opciones, valor, onCambiar }) {
+  return (
+    <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-white">
+      {opciones.map(([id, texto]) => (
+        <button key={id} onClick={() => onCambiar(id)} className={`text-[11px] px-2.5 py-1 ${valor === id ? 'bg-[#4C7C74] text-white font-medium' : 'text-slate-600 hover:bg-slate-50'}`}>{texto}</button>
+      ))}
+    </div>
+  );
+}
+
+// Barra de % consulta nueva con la marca de la meta CNE de la especialidad.
+function BarraCne({ pct, meta }) {
+  if (pct == null) return <span className="text-slate-300">–</span>;
+  const cumple = meta == null || pct + 1e-9 >= meta;
+  const color = meta == null ? '#64748B' : cumple ? '#2F855A' : '#C05621';
+  return (
+    <div className="flex items-center gap-2 min-w-[120px]" title={meta != null ? `Meta CNE ${Math.round(meta * 100)}%` : 'Sin meta CNE definida'}>
+      <div className="relative h-1.5 flex-1 rounded-full bg-slate-100">
+        <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.min(100, pct * 100)}%`, background: color }} />
+        {meta != null && <div className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-slate-500" style={{ left: `${meta * 100}%` }} />}
+      </div>
+      <span className="tabular-nums text-[11px] font-medium w-9 text-right" style={{ color }}>{fmtPct(pct)}</span>
+    </div>
+  );
+}
+
+function BarraClinica({ clinica, noClinica }) {
+  const total = clinica + noClinica;
+  if (!total) return <div className="h-2 rounded-full bg-slate-100" />;
+  return (
+    <div className="flex h-2 rounded-full overflow-hidden bg-slate-100" title={`Clínica ${fmtEntero(clinica)} h · No clínica ${fmtEntero(noClinica)} h`}>
+      <div style={{ width: `${(clinica / total) * 100}%`, background: '#4C7C74' }} />
+      <div style={{ width: `${(noClinica / total) * 100}%`, background: '#CBD5E1' }} />
+    </div>
+  );
+}
+
+function VistaResumenProgramacion({ grilla, periodo }) {
+  const celdas = grilla.celdas;
+  const n = (ref) => (typeof celdas[ref]?.v === 'number' ? celdas[ref].v : 0);
+  const t = (ref) => String(celdas[ref]?.v ?? '').trim();
+  const [mostrarTodas, setMostrarTodas] = useState(false);
+  const [buscarEsp, setBuscarEsp] = useState('');
+  const [ordenEsp, setOrdenEsp] = useState('nombre');
+  const [modalidad, setModalidad] = useState(false);
+  const [semestreNm, setSemestreNm] = useState('anual');
+
+  // Consultas médicas (filas 5 a 78; columnas C–H 1er semestre, K–P 2º semestre).
+  const especialidades = useMemo(() => {
+    const lista = [];
+    for (let f = 5; f <= 78; f += 1) {
+      const nombre = t(`B${f}`);
+      if (!nombre) continue;
+      const s1 = { pn: n(`C${f}`), pc: n(`D${f}`), rn: n(`E${f}`), rc: n(`F${f}`), tn: n(`G${f}`), tc: n(`H${f}`) };
+      const s2 = { pn: n(`K${f}`), pc: n(`L${f}`), rn: n(`M${f}`), rc: n(`N${f}`), tn: n(`O${f}`), tc: n(`P${f}`) };
+      const nuevas = s1.pn + s1.rn + s1.tn + s2.pn + s2.rn + s2.tn;
+      const anual = n(`U${f}`);
+      lista.push({ f, nombre, s1, s2, total1: n(`I${f}`), total2: n(`Q${f}`), anual, nuevas, pct: anual ? nuevas / anual : null, meta: metaCne(nombre)?.meta ?? null });
+    }
+    return lista;
+  }, [grilla]);
+  const totNuevas = especialidades.reduce((s, e) => s + e.nuevas, 0);
+  const totAnual = n('U79');
+  const conProgramacion = especialidades.filter((e) => e.anual > 0);
+  const bajoMeta = conProgramacion.filter((e) => e.meta != null && e.pct + 1e-9 < e.meta);
+  const claveB = (x) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const visiblesEsp = especialidades
+    .filter((e) => (mostrarTodas || e.anual > 0) && (!buscarEsp || claveB(e.nombre).includes(claveB(buscarEsp))))
+    .sort((a, b) => (ordenEsp === 'anual' ? b.anual - a.anual : ordenEsp === 'cne' ? (a.pct ?? 2) - (b.pct ?? 2) : 0));
+
+  // Consultas no médicas (1er semestre filas 6–15, 2º semestre 20–29; columnas X–AD).
+  const colsNm = ['X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD'].map((c) => ({ c, nombre: t(`${c}5`) }));
+  const profesiones = [];
+  for (let i = 0; i < 10; i += 1) {
+    const nombre = t(`W${6 + i}`);
+    if (!nombre) continue;
+    const valores = colsNm.map(({ c }) => (semestreNm === '1' ? n(`${c}${6 + i}`) : semestreNm === '2' ? n(`${c}${20 + i}`) : n(`${c}${6 + i}`) + n(`${c}${20 + i}`)));
+    profesiones.push({ nombre, valores, total: valores.reduce((s, v) => s + v, 0) });
+  }
+  const totalesNm = colsNm.map(({ c }) => (semestreNm === '1' ? n(`${c}16`) : semestreNm === '2' ? n(`${c}30`) : n(`${c}32`)));
+  const colsNmUsadas = colsNm.map((col, i) => ({ ...col, i })).filter((col) => totalesNm[col.i] > 0 || profesiones.some((p) => p.valores[col.i] > 0));
+  const totalNmAnual = colsNm.reduce((s, { c }) => s + n(`${c}32`), 0);
+
+  // Procedimientos y urgencia (W/X/Y/Z).
+  const tablaSimple = (desde, hasta, total) => [
+    ...Array.from({ length: hasta - desde + 1 }, (_, k) => desde + k).filter((f) => t(`W${f}`)).map((f) => ({ nombre: t(`W${f}`), s1: n(`X${f}`), s2: n(`Y${f}`), total: n(`Z${f}`) })),
+    { nombre: 'Total', s1: n(`X${total}`), s2: n(`Y${total}`), total: n(`Z${total}`), esTotal: true },
+  ];
+  const procedimientos = tablaSimple(37, 41, 42);
+  const urgencia = tablaSimple(45, 48, 49);
+
+  // Distribución de horas asignadas (no médicos AG5–AG16, total fila 17; médicos fila 24).
+  const horas = [];
+  for (let f = 5; f <= 16; f += 1) {
+    if (!t(`AG${f}`)) continue;
+    horas.push({ nombre: t(`AG${f}`), clinica: n(`AH${f}`), noClinica: n(`AI${f}`), capacitacion: n(`AU${f}`) });
+  }
+  const horasMedicos = { nombre: t('AG24') || 'Médico(a) Cirujano(a)', clinica: n('AH24'), noClinica: n('AI24'), capacitacion: n('AQ24') };
+  const horasNoMedicosTotal = { nombre: 'Total no médicos', clinica: n('AH17'), noClinica: n('AI17'), capacitacion: n('AU17') };
+
+  const th = 'px-2 py-1.5 text-[11px] font-medium text-slate-500 whitespace-nowrap';
+  const td = 'px-2 py-1 tabular-nums text-right whitespace-nowrap';
+  return (
+    <div className="space-y-4">
+      {/* Indicadores */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        <TarjetaIndicador titulo="Consultas médicas" valor={fmtEntero(totAnual)} detalle={`1er sem ${fmtEntero(n('I79'))} · 2º sem ${fmtEntero(n('Q79'))}`} />
+        <TarjetaIndicador
+          titulo="% Consulta nueva"
+          valor={totAnual ? fmtPct(totNuevas / totAnual) : '–'}
+          color={bajoMeta.length ? '#C05621' : '#2F6C5D'}
+          detalle={`${fmtEntero(totNuevas)} nuevas · ${fmtEntero(totAnual - totNuevas)} controles${bajoMeta.length ? ` · ${bajoMeta.length} esp. bajo meta CNE` : ''}`}
+        />
+        <TarjetaIndicador titulo="Consultas no médicas" valor={fmtEntero(n('X32'))} detalle={`Total prestaciones no médicas ${fmtEntero(totalNmAnual)}`} />
+        <TarjetaIndicador titulo="Procedimientos / informes" valor={fmtEntero(n('Z37'))} detalle={`HD ${fmtEntero(n('Z38'))} · Cirugía menor ${fmtEntero(n('Z40'))}`} />
+        <TarjetaIndicador titulo="Cirugías electivas" valor={fmtEntero(n('Z39'))} detalle={`Egresos hospitalarios ${fmtEntero(n('Z41'))}`} />
+        <TarjetaIndicador titulo="Horas médicas clínicas" valor={fmtPct(n('AJ24'))} detalle={`${fmtEntero(n('AH24'))} h clínicas · ${fmtEntero(n('AI24'))} h no clínicas`}>
+          <BarraClinica clinica={n('AH24')} noClinica={n('AI24')} />
+        </TarjetaIndicador>
+      </div>
+
+      {/* Consultas médicas */}
+      <SeccionResumen
+        titulo={`Consultas médicas por especialidad · ${periodo}`}
+        subtitulo={`${conProgramacion.length} especialidades con programación${bajoMeta.length ? ` · ${bajoMeta.length} bajo la meta de consulta nueva (CNE)` : ''}. La raya marca la meta CNE.`}
+        acciones={(
+          <>
+            <input value={buscarEsp} onChange={(e) => setBuscarEsp(e.target.value)} placeholder="Buscar especialidad…" className="text-xs rounded-lg border border-slate-300 px-2.5 py-1 w-44" />
+            <Segmentado opciones={[['nombre', 'A–Z'], ['anual', 'Mayor total'], ['cne', 'Menor % CN']]} valor={ordenEsp} onCambiar={setOrdenEsp} />
+            <label className="text-[11px] text-slate-600 inline-flex items-center gap-1"><input type="checkbox" checked={modalidad} onChange={(e) => setModalidad(e.target.checked)} /> Por modalidad</label>
+            <label className="text-[11px] text-slate-600 inline-flex items-center gap-1"><input type="checkbox" checked={mostrarTodas} onChange={(e) => setMostrarTodas(e.target.checked)} /> Sin programación</label>
+          </>
+        )}
+      >
+        <div className="overflow-auto max-h-[60vh]">
+          <table className="w-full text-xs">
+            <thead className="sticky top-0 bg-white z-10">
+              <tr className="border-b border-slate-100">
+                <th rowSpan={2} className={`${th} text-left`}>Especialidad</th>
+                <th colSpan={modalidad ? 7 : 3} className={`${th} text-center border-l border-slate-100 text-[#2F6C5D]`}>1er semestre</th>
+                <th colSpan={modalidad ? 7 : 3} className={`${th} text-center border-l border-slate-100 text-[#2F6C5D]`}>2º semestre</th>
+                <th rowSpan={2} className={`${th} text-right border-l border-slate-100`}>Total anual</th>
+                <th rowSpan={2} className={`${th} text-left pl-4`}>% Consulta nueva</th>
+              </tr>
+              <tr className="border-b border-slate-200">
+                {[0, 1].map((s) => (modalidad
+                  ? ['Nuevas pres.', 'Control pres.', 'Nuevas rem.', 'Control rem.', 'Nuevas tele', 'Control tele', 'Total']
+                  : ['Nuevas', 'Controles', 'Total']
+                ).map((h, i) => <th key={`${s}${h}`} className={`${th} text-right ${i === 0 ? 'border-l border-slate-100' : ''}`}>{h}</th>))}
+              </tr>
+            </thead>
+            <tbody>
+              {visiblesEsp.map((e) => (
+                <tr key={e.f} className={`border-b border-slate-50 hover:bg-[#F8FBFA] ${e.anual ? '' : 'text-slate-400'}`}>
+                  <td className="px-2 py-1 text-slate-700 whitespace-nowrap" title={e.nombre}>{tituloCaso(e.nombre)}</td>
+                  {[e.s1, e.s2].map((s, k) => (modalidad
+                    ? [s.pn, s.pc, s.rn, s.rc, s.tn, s.tc, k ? e.total2 : e.total1]
+                    : [s.pn + s.rn + s.tn, s.pc + s.rc + s.tc, k ? e.total2 : e.total1]
+                  ).map((v, i, arr) => <td key={`${k}${i}`} className={`${td} ${i === 0 ? 'border-l border-slate-50' : ''} ${i === arr.length - 1 ? 'font-medium text-slate-700' : 'text-slate-600'}`}>{fmtEntero(v)}</td>))}
+                  <td className={`${td} border-l border-slate-50 font-semibold text-slate-800`}>{fmtEntero(e.anual)}</td>
+                  <td className="px-2 py-1 pl-4"><BarraCne pct={e.pct} meta={e.meta} /></td>
+                </tr>
+              ))}
+              {visiblesEsp.length === 0 && <tr><td colSpan={20} className="px-2 py-4 text-center text-slate-400 italic">Sin especialidades para mostrar.</td></tr>}
+            </tbody>
+            <tfoot className="sticky bottom-0 bg-[#EBF5F2]">
+              <tr className="font-semibold text-[#1F4F45]">
+                <td className="px-2 py-1.5">Total</td>
+                {[['C', 'D', 'E', 'F', 'G', 'H', 'I'], ['K', 'L', 'M', 'N', 'O', 'P', 'Q']].map((cols, k) => (modalidad
+                  ? cols.map((c) => n(`${c}79`))
+                  : [n(`${cols[0]}79`) + n(`${cols[2]}79`) + n(`${cols[4]}79`), n(`${cols[1]}79`) + n(`${cols[3]}79`) + n(`${cols[5]}79`), n(`${cols[6]}79`)]
+                ).map((v, i) => <td key={`${k}${i}`} className={`${td} ${i === 0 ? 'border-l border-white' : ''}`}>{fmtEntero(v)}</td>))}
+                <td className={`${td} border-l border-white`}>{fmtEntero(totAnual)}</td>
+                <td className="px-2 py-1 pl-4"><BarraCne pct={totAnual ? totNuevas / totAnual : null} meta={null} /></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </SeccionResumen>
+
+      {/* No médicos */}
+      <SeccionResumen
+        titulo="Prestaciones no médicas por profesión"
+        subtitulo="Producción programada según el proceso de cada fila de la planilla"
+        acciones={<Segmentado opciones={[['anual', 'Anual'], ['1', '1er semestre'], ['2', '2º semestre']]} valor={semestreNm} onCambiar={setSemestreNm} />}
+      >
+        <div className="overflow-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-slate-200">
+                <th className={`${th} text-left`}>Profesión</th>
+                {colsNmUsadas.map((col) => <th key={col.c} className={`${th} text-right`}>{col.nombre}</th>)}
+                <th className={`${th} text-right border-l border-slate-100`}>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {profesiones.map((p) => (
+                <tr key={p.nombre} className={`border-b border-slate-50 hover:bg-[#F8FBFA] ${p.total ? '' : 'text-slate-400'}`}>
+                  <td className="px-2 py-1 text-slate-700 whitespace-nowrap">{p.nombre}</td>
+                  {colsNmUsadas.map((col) => <td key={col.c} className={`${td} text-slate-600`}>{fmtEntero(p.valores[col.i])}</td>)}
+                  <td className={`${td} border-l border-slate-50 font-semibold text-slate-800`}>{fmtEntero(p.total)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot className="bg-[#EBF5F2]">
+              <tr className="font-semibold text-[#1F4F45]">
+                <td className="px-2 py-1.5">Total</td>
+                {colsNmUsadas.map((col) => <td key={col.c} className={td}>{fmtEntero(totalesNm[col.i])}</td>)}
+                <td className={`${td} border-l border-white`}>{fmtEntero(totalesNm.reduce((s, v) => s + v, 0))}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </SeccionResumen>
+
+      {/* Procedimientos y urgencia */}
+      <div className="grid md:grid-cols-2 gap-4">
+        {[['Procedimientos, cirugías y egresos', 'Programación médica', procedimientos], ['Monitoreo de urgencia', 'Atenciones programadas', urgencia]].map(([titulo, sub, filas]) => (
+          <SeccionResumen key={titulo} titulo={titulo} subtitulo={sub}>
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-slate-200">
+                  <th className={`${th} text-left`}>Prestación</th>
+                  <th className={`${th} text-right`}>1er sem</th>
+                  <th className={`${th} text-right`}>2º sem</th>
+                  <th className={`${th} text-right`}>Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filas.map((f) => (
+                  <tr key={f.nombre} className={f.esTotal ? 'bg-[#EBF5F2] font-semibold text-[#1F4F45]' : 'border-b border-slate-50'}>
+                    <td className="px-2 py-1">{f.nombre}</td>
+                    <td className={td}>{fmtEntero(f.s1)}</td>
+                    <td className={td}>{fmtEntero(f.s2)}</td>
+                    <td className={`${td} font-semibold`}>{fmtEntero(f.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </SeccionResumen>
+        ))}
+      </div>
+
+      {/* Distribución de horas */}
+      <SeccionResumen
+        titulo="Distribución de horas asignadas"
+        subtitulo={(
+          <span className="inline-flex items-center gap-3">
+            <span className="inline-flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: '#4C7C74' }} /> Clínica</span>
+            <span className="inline-flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: '#CBD5E1' }} /> No clínica</span>
+            <span>horas semanales programadas</span>
+          </span>
+        )}
+      >
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="border-b border-slate-200">
+              <th className={`${th} text-left`}>Profesión</th>
+              <th className={`${th} text-left w-[35%]`}>Distribución</th>
+              <th className={`${th} text-right`}>Clínica</th>
+              <th className={`${th} text-right`}>No clínica</th>
+              <th className={`${th} text-right`}>% Clínica</th>
+              <th className={`${th} text-right`} title="Capacitación avance tecnológico">Capacitación</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[horasMedicos, ...horas, horasNoMedicosTotal].map((h, i, arr) => {
+              const total = h.clinica + h.noClinica;
+              const esTotal = i === arr.length - 1;
+              return (
+                <tr key={h.nombre} className={esTotal ? 'bg-[#EBF5F2] font-semibold text-[#1F4F45]' : `border-b border-slate-50 ${i === 0 ? 'bg-[#F8FBFA] font-medium' : ''} ${total ? '' : 'text-slate-400'}`}>
+                  <td className="px-2 py-1 whitespace-nowrap">{h.nombre}</td>
+                  <td className="px-2 py-1"><BarraClinica clinica={h.clinica} noClinica={h.noClinica} /></td>
+                  <td className={td}>{fmtEntero(h.clinica)}</td>
+                  <td className={td}>{fmtEntero(h.noClinica)}</td>
+                  <td className={td}>{total ? fmtPct(h.clinica / total) : '–'}</td>
+                  <td className={td}>{fmtEntero(h.capacitacion)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </SeccionResumen>
+    </div>
+  );
+}
+
+function ResumenProgramacionTab({ periodo, periodos = [] }) {
+  const [periodoSel, setPeriodoSel] = useState(periodo);
+  useEffect(() => { setPeriodoSel(periodo); }, [periodo]);
+  const [dispositivo, setDispositivo] = useState('HOSPITAL');
+  const [vista, setVista] = useState('resumen'); // resumen | planilla | detalle
+  const [datos, setDatos] = useState(null);
+  const [filas, setFilas] = useState(null); // { actualizado, filas }
+  const [error, setError] = useState('');
+  const [cargando, setCargando] = useState(false);
+  const [ahora, setAhora] = useState(Date.now());
+  const [verAvisos, setVerAvisos] = useState(false);
+  const datosRef = useRef(null);
+  datosRef.current = datos;
+
+  // Primera carga del periodo/dispositivo (si el servidor ya lo tiene calculado, es inmediata).
+  useEffect(() => {
+    let cancelado = false;
+    setDatos(null); setFilas(null); setError(''); setCargando(true);
+    fetchResumenPlanilla({ periodo: periodoSel, dispositivo })
+      .then((d) => { if (!cancelado) setDatos(d); })
+      .catch((e) => { if (!cancelado) setError(/403|autorizado/i.test(e.message || '') ? 'Solo administración, subdirección y referente de programación pueden ver este resumen.' : (e.message || 'No se pudo calcular el resumen.')); })
+      .finally(() => { if (!cancelado) setCargando(false); });
+    return () => { cancelado = true; };
+  }, [periodoSel, dispositivo]);
+
+  // En vivo: pregunta si hay una versión más nueva (rápido mientras el servidor está recalculando).
+  useEffect(() => {
+    if (!datos) return undefined;
+    const espera = datos.calculando ? 6000 : 20000;
+    const id = setTimeout(async () => {
+      if (document.visibilityState !== 'visible') { setDatos((d) => (d ? { ...d } : d)); return; }
+      try {
+        const r = await fetchResumenPlanilla({ periodo: periodoSel, dispositivo, desde: datosRef.current?.actualizado });
+        if (r.sinCambios) setDatos((d) => (d ? { ...d, calculando: r.calculando, error: r.error } : d));
+        else setDatos(r);
+      } catch (_e) {
+        setDatos((d) => (d ? { ...d } : d)); // red inestable: se reintenta en la próxima vuelta
+      }
+    }, espera);
+    return () => clearTimeout(id);
+  }, [datos, periodoSel, dispositivo]);
+
+  useEffect(() => { const id = setInterval(() => setAhora(Date.now()), 30000); return () => clearInterval(id); }, []);
+
+  // Detalle por fila: se baja al abrirlo y cada vez que llega una versión nueva.
+  useEffect(() => {
+    if (vista !== 'detalle' || !datos?.actualizado || filas?.actualizado === datos.actualizado) return;
+    let cancelado = false;
+    fetchResumenPlanilla({ periodo: periodoSel, dispositivo, detalle: true })
+      .then((d) => { if (!cancelado) setFilas({ actualizado: d.actualizado, filas: d.filas }); })
+      .catch(() => {});
+    return () => { cancelado = true; };
+  }, [vista, datos?.actualizado, periodoSel, dispositivo]);
+
+  // Llenar la planilla Minsal original (sube la planilla y vuelve con la programación escrita).
+  const inputPlanillaRef = useRef(null);
+  const [llenandoPlanilla, setLlenandoPlanilla] = useState(false);
+  const [avisosPlanilla, setAvisosPlanilla] = useState(null);
+  async function llenarPlanilla(file) {
+    if (!file) return;
+    setLlenandoPlanilla(true);
+    setAvisosPlanilla(null);
+    try {
+      setAvisosPlanilla(await llenarPlanillaMinsal({ periodo: periodoSel, file }) || {});
+    } catch (e) {
+      setAvisosPlanilla({ error: e.message || 'No se pudo llenar la planilla.' });
+    } finally {
+      setLlenandoPlanilla(false);
+      if (inputPlanillaRef.current) inputPlanillaRef.current.value = '';
+    }
+  }
+
+  const c = datos?.conteo;
+  const nombreDisp = DISPOSITIVOS_RRHH.find((d) => d.id === dispositivo)?.nombre || dispositivo;
+  const avisos = c ? [
+    c.faltaContrato > 0 && { n: c.faltaContrato, texto: 'filas sin contrato en la hoja RRHH (Falta T. contrato)', lista: datos.avisos.faltaContrato },
+    datos.avisos.sinRut?.length > 0 && { n: datos.avisos.sinRut.length, texto: 'profesionales sin RUT en la agenda (no se incluyen)', lista: datos.avisos.sinRut },
+    c.actNoIdent > 0 && { n: c.actNoIdent, texto: 'filas con actividad sin código en el diccionario' },
+    c.tipoNoEncontrado > 0 && { n: c.tipoNoEncontrado, texto: 'filas con combinación no encontrada en Listado Actividades (TIPO "No Encontrado")' },
+    datos.avisos.sinDias?.length > 0 && { n: datos.avisos.sinDias.length, texto: 'contratos sin días laborales (vuelve a cargar la hoja RRHH)', lista: datos.avisos.sinDias },
+  ].filter(Boolean) : [];
+
+  return (
+    <div className="h-full overflow-y-auto bg-[#F6F8F8]">
+      <div className="p-5 space-y-4 max-w-[1500px] mx-auto">
+        {/* Encabezado */}
+        <div className="rounded-xl bg-white border border-slate-200 px-4 py-3 flex flex-wrap items-center gap-3">
+          <div className="min-w-0">
+            <div className="text-base font-semibold text-slate-800">Resumen Programación {periodoSel}</div>
+            <div className="text-[11px] text-slate-500">{nombreDisp} · misma lógica de la planilla Minsal, cruzada con la hoja RRHH de Dotación</div>
+          </div>
+          {datos?.actualizado && (
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] rounded-full px-2.5 py-1 border ${datos.calculando ? 'border-amber-200 bg-amber-50 text-amber-700' : 'border-[#B9D8CF] bg-[#EBF5F2] text-[#2F6C5D]'}`}
+              title="Se recalcula solo cuando alguien modifica una agenda o se carga Dotación; esta pantalla se actualiza sin recargar."
+            >
+              {datos.calculando
+                ? <><Loader2 size={11} className="animate-spin" /> Incorporando cambios recientes…</>
+                : <><span className="relative flex w-2 h-2"><span className="absolute inline-flex h-full w-full rounded-full bg-[#4C7C74] opacity-60 animate-ping" /><span className="relative inline-flex rounded-full w-2 h-2 bg-[#4C7C74]" /></span> En vivo · actualizado {haceCuanto(datos.actualizado, ahora)}</>}
+            </span>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <select value={periodoSel} onChange={(e) => setPeriodoSel(Number(e.target.value))} className="text-xs rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+              {[...new Set([periodo, ...periodos])].sort((a, b) => b - a).map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+            <select value={dispositivo} onChange={(e) => setDispositivo(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2 py-1.5 bg-white">
+              {DISPOSITIVOS_RRHH.filter((d) => d.id !== 'ODONTOLOGIA').map((d) => <option key={d.id} value={d.id}>{d.corto} ({d.deis})</option>)}
+            </select>
+            <Segmentado opciones={[['resumen', 'Resumen'], ['planilla', 'Vista planilla'], ['detalle', 'Detalle por fila']]} valor={vista} onCambiar={setVista} />
+            <input ref={inputPlanillaRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => llenarPlanilla(e.target.files?.[0])} />
+            <button
+              onClick={() => inputPlanillaRef.current?.click()}
+              disabled={llenandoPlanilla}
+              title={`Elige la planilla Minsal original (ej. "1) Planilla programacion PM y PNM ${periodoSel} v.1 - 105100"). Se descarga la misma planilla con la programación ${periodoSel} escrita en "Programación Medica" y "Programación No Medica". El establecimiento sale del DEIS del archivo.`}
+              className="text-xs text-white bg-[#4C7C74] hover:bg-[#3F6A63] rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {llenandoPlanilla ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+              {llenandoPlanilla ? 'Llenando planilla…' : 'Llenar planilla Minsal'}
+            </button>
+          </div>
+        </div>
+
+        {avisosPlanilla && (
+          <div className={`rounded-lg border px-3 py-2 text-[11px] flex flex-wrap items-start gap-x-3 gap-y-1 ${avisosPlanilla.error ? 'border-red-200 bg-red-50 text-[#DC2626]' : 'border-[#B9D8CF] bg-[#F3FAF7] text-slate-600'}`}>
+            {avisosPlanilla.error ? <span>{avisosPlanilla.error}</span> : (
+              <>
+                <span className="font-semibold text-[#2F6C5D]">Planilla {avisosPlanilla.dispositivo} ({avisosPlanilla.deis}) llenada con la programación {avisosPlanilla.periodo}:</span>
+                {(avisosPlanilla.filas || []).map((f) => <span key={f.hoja}>{f.hoja}: <b>{f.filas}</b> filas</span>)}
+                <span className="text-slate-500">Ábrela en Excel para que calcule el Resumen Programación.</span>
+                {avisosPlanilla.sinRut?.length > 0 && <span className="w-full text-[#B6522F]">No se escribieron {avisosPlanilla.sinRut.length} profesional(es) sin RUT en la agenda.</span>}
+              </>
+            )}
+            <button onClick={() => setAvisosPlanilla(null)} className="ml-auto text-slate-400 hover:text-slate-600">Cerrar</button>
+          </div>
+        )}
+
+        {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#DC2626]">{error}</div>}
+        {cargando && !datos && (
+          <div className="rounded-xl bg-white border border-slate-200 px-4 py-10 text-center text-xs text-slate-500">
+            <Loader2 size={18} className="animate-spin inline-block mb-2 text-[#4C7C74]" />
+            <div>Preparando el resumen de {nombreDisp} {periodoSel}… la primera vez puede tardar un minuto; después queda listo y se mantiene al día solo.</div>
+          </div>
+        )}
+
+        {c && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="rounded-full bg-white border border-slate-200 px-2.5 py-1 text-slate-600">Médicos: <b>{c.medicos.toLocaleString('es-CL')}</b> filas · <b>{c.horasMedicos.toLocaleString('es-CL')}</b> h</span>
+            <span className="rounded-full bg-white border border-slate-200 px-2.5 py-1 text-slate-600">No médicos: <b>{c.noMedicos.toLocaleString('es-CL')}</b> filas · <b>{c.horasNoMedicos.toLocaleString('es-CL')}</b> h</span>
+            {avisos.length > 0 && (
+              <button onClick={() => setVerAvisos((v) => !v)} className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-800 inline-flex items-center gap-1">
+                <AlertTriangle size={12} /> {avisos.length} tipo(s) de observación por revisar <ChevronDown size={12} className={verAvisos ? 'rotate-180' : ''} />
+              </button>
+            )}
+            {c.conDelta > 0 && <span className="text-slate-400" title="La planilla descuenta colación, lactancia y permiso gremial de las horas de contrato; por eso casi todas las filas muestran diferencia.">{c.conDelta} filas con delta de contrato ≠ 0 (incluye el descuento de colación)</span>}
+          </div>
+        )}
+        {verAvisos && avisos.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+            {avisos.map((a) => (
+              <div key={a.texto} className="text-xs text-amber-900">
+                <b>{a.n.toLocaleString('es-CL')}</b> {a.texto}
+                {a.lista?.length > 0 && <div className="mt-1 text-[11px] text-amber-800/80 leading-relaxed">{a.lista.slice(0, 40).join(' · ')}{a.lista.length > 40 ? ` · y ${a.lista.length - 40} más` : ''}</div>}
+              </div>
+            ))}
+            <div className="text-[11px] text-amber-800/70">En "Detalle por fila" → "Solo filas con observación" se ven una a una.</div>
+          </div>
+        )}
+
+        {datos && vista === 'resumen' && <VistaResumenProgramacion grilla={datos.grilla} periodo={periodoSel} />}
+        {datos && vista === 'planilla' && <GrillaPlanilla grilla={datos.grilla} />}
+        {datos && vista === 'detalle' && (filas?.filas
+          ? <div className="rounded-xl bg-white border border-slate-200 p-3"><DetallePlanilla filas={filas.filas} /></div>
+          : <div className="text-xs text-slate-500 flex items-center gap-1.5"><Loader2 size={13} className="animate-spin" /> Cargando filas…</div>)}
+      </div>
+    </div>
+  );
+}
+
+function ResumenDashboardTab({ agendas, periodo, periodos = [], especialidadPorServicio = {} }) {
   const [filtrosServicio, setFiltrosServicio] = useState([]); // [] = todos los servicios visibles
   const [descargandoMinisterial, setDescargandoMinisterial] = useState(false);
   const [errorMinisterial, setErrorMinisterial] = useState('');
@@ -7037,8 +8244,12 @@ function ResumenDashboardTab({ agendas, periodo, periodos = [] }) {
   // Cada bloque se etiqueta con la agenda de origen para no confundir profesionales con el mismo id
   // entre distintas agendas al filtrar por becados.
   const todosBloquesCompleto = useMemo(
-    () => filtradas.flatMap((a) => a.bloquesProf.map((b) => ({ ...b, __agendaId: a.id, __servicio: a.servicio }))),
-    [filtradas]
+    () => filtradas.flatMap((a) => {
+      const espProf = new Map(a.profesionales.map((p) => [p.id, p.especialidad]));
+      const espServicio = especialidadPorServicio[a.servicio];
+      return a.bloquesProf.map((b) => ({ ...b, __agendaId: a.id, __servicio: a.servicio, __esp: b.especialidad || espProf.get(b.profesionalId) || (espServicio && espServicio !== 'No Aplica' ? espServicio : SIN_ESPECIALIDAD) }));
+    }),
+    [filtradas, especialidadPorServicio]
   );
   const becadoKeys = useMemo(() => {
     const set = new Set();
@@ -7132,6 +8343,8 @@ function ResumenDashboardTab({ agendas, periodo, periodos = [] }) {
   const cuposNuevas = useMemo(() => todosBloques.filter((b) => esConsultaNueva(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0), [todosBloques]);
   const cuposControles = useMemo(() => todosBloques.filter((b) => esConsultaControl(b.actividad)).reduce((s, b) => s + cuposBloque(b), 0), [todosBloques]);
   const pctConsultaNueva = cuposNuevas + cuposControles > 0 ? Math.round((cuposNuevas / (cuposNuevas + cuposControles)) * 100) : null;
+  const cneTablero = useMemo(() => cneVsMeta(todosBloques, (b) => b.__esp), [todosBloques]);
+  const cumpleMetaTablero = cneTablero.meta !== null && cuposNuevas + cuposControles > 0 && cuposNuevas / (cuposNuevas + cuposControles) + 1e-9 >= cneTablero.meta;
 
   const rendimientoPrestaciones = useMemo(() => rendimientoPorPrestacion(todosBloques), [todosBloques]);
 
@@ -7250,7 +8463,12 @@ function ResumenDashboardTab({ agendas, periodo, periodos = [] }) {
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <div className="text-xs text-slate-500">% Consulta Nueva</div>
-          <div className="text-2xl font-semibold text-slate-800 mt-1">{pctConsultaNueva === null ? '—' : `${pctConsultaNueva}%`}</div>
+          <div className="text-2xl font-semibold text-slate-800 mt-1">
+            {pctConsultaNueva === null ? '—' : `${pctConsultaNueva}%`}
+            {cneTablero.meta !== null && (
+              <span className={`ml-1.5 text-xs font-semibold ${cumpleMetaTablero ? 'text-[#4C7C74]' : 'text-[#DC2626]'}`} title="Meta de CNE de las especialidades filtradas (ponderada por cupos de consulta)">meta {pctMeta(cneTablero.meta)}</span>
+            )}
+          </div>
           <div className="text-[10px] text-slate-400 mt-0.5">{cuposNuevas} nuevas / {cuposControles} controles</div>
         </div>
       </div>
@@ -7684,8 +8902,16 @@ function adivinarProfesion(persona, profesiones) {
 
 // Agrega funcionarios de la nómina de Dotación a una agenda del periodo, como profesionales sin
 // bloques (vinculados por RUT). Después cada jefatura les arma la programación en el editor.
-function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar }) {
+function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar, servicios = [], onCrearAgenda = null }) {
   const [profesiones, setProfesiones] = useState([]);
+  // Crear la agenda desde aquí (sin ir a "Nueva agenda"): queda elegida para agregar a las personas.
+  const [nueva, setNueva] = useState(null); // { servicio, nombre, especialidad, programa, responsable }
+  const [creandoAgenda, setCreandoAgenda] = useState(false);
+  const [especialidadesTodas, setEspecialidadesTodas] = useState([]);
+  useEffect(() => {
+    if (!nueva || especialidadesTodas.length) return;
+    fetchCatalogSpecialties().then((l) => setEspecialidadesTodas((l || []).filter((e) => e !== 'No Aplica'))).catch(() => {});
+  }, [nueva, especialidadesTodas.length]);
   const [especialidades, setEspecialidades] = useState({}); // tipo -> [especialidades]
   const [filas, setFilas] = useState(() => personas.map((p) => ({ ...p, tipo: '', especialidad: '' })));
   const [busqueda, setBusqueda] = useState('');
@@ -7734,6 +8960,31 @@ function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar 
         : err.message || 'No se pudo agregar a la agenda.');
     } finally {
       setGuardando(false);
+    }
+  }
+
+  const nuevaEsNuevoServicio = nueva?.servicio === NUEVO_SERVICIO;
+  const nombreNueva = nueva ? (nuevaEsNuevoServicio ? nueva.nombre.trim() : nueva.servicio) : '';
+  const nuevaRepetida = nueva && !nuevaEsNuevoServicio && agendas.some((a) => a.servicio === nueva.servicio && programaDe(a) === nueva.programa);
+  const servicioYaExiste = nuevaEsNuevoServicio && servicios.some((s) => claveActividad(s.name) === claveActividad(nueva.nombre));
+
+  async function crearAgenda() {
+    setCreandoAgenda(true);
+    setError('');
+    try {
+      const creada = await onCrearAgenda({
+        servicio: nombreNueva,
+        servicioNuevo: nuevaEsNuevoServicio ? { nombre: nombreNueva, especialidad: nueva.especialidad || 'No Aplica' } : null,
+        programa: nueva.programa,
+        jefe: nueva.responsable.trim() || 'Referente de Programación',
+      });
+      setAgendaId(String(creada.id));
+      setBusqueda('');
+      setNueva(null);
+    } catch (err) {
+      setError(err.message || 'No se pudo crear la agenda.');
+    } finally {
+      setCreandoAgenda(false);
     }
   }
 
@@ -7827,7 +9078,7 @@ function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar 
                     <span className={`w-3 h-3 rounded-full border shrink-0 ${activa ? 'border-[#4C7C74] bg-[#4C7C74]' : 'border-slate-300'}`} />
                     <span className="text-xs text-slate-700 flex-1 min-w-0 truncate">
                       {a.servicio}
-                      {a.programa === 'ENFERMERIA' && <span className="ml-1.5 text-[10px] text-[#4A6C8C]">(Enfermería)</span>}
+                      {programaDe(a) !== 'MEDICA' && <span className="ml-1.5 text-[10px] text-[#4A6C8C]">({PROGRAMAS_AGENDA[programaDe(a)].corto})</span>}
                     </span>
                     <span className="text-[10px] text-slate-400 shrink-0">{(a.profesionales || []).length} prof.</span>
                     {n > 0 && <span className="text-[10px] text-[#B6522F] shrink-0">{filas.length === 1 ? 'ya está' : `${n} ya están`}</span>}
@@ -7837,6 +9088,90 @@ function AgregarAAgendaDialog({ personas, agendas, periodo, onAgregar, onCerrar 
               })}
               {opciones.length === 0 && <div className="px-3 py-4 text-center text-xs text-slate-400 italic">Ninguna agenda coincide.</div>}
             </div>
+            {onCrearAgenda && !nueva && (
+              <button
+                onClick={() => setNueva({ servicio: '', nombre: busqueda.trim(), especialidad: 'No Aplica', programa: 'MEDICA', responsable: '' })}
+                className="mt-1.5 text-xs text-[#4C7C74] font-medium hover:underline flex items-center gap-1"
+              >
+                <Plus size={12} /> Crear agenda nueva {periodo || ''}
+              </button>
+            )}
+            {nueva && (
+              <div className="mt-2 rounded-lg border border-[#4C7C74]/30 bg-[#F3F8F6] p-2.5 space-y-2">
+                <div className="text-xs font-semibold text-slate-700">Nueva agenda {periodo || ''}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-[11px] text-slate-600 font-medium col-span-2">
+                    Servicio, proceso o unidad
+                    <select
+                      value={nueva.servicio}
+                      onChange={(e) => setNueva({ ...nueva, servicio: e.target.value })}
+                      className="mt-0.5 w-full text-xs rounded-md border border-slate-300 px-2 py-1.5 bg-white"
+                    >
+                      <option value="">Elegir…</option>
+                      <option value={NUEVO_SERVICIO}>+ Nuevo proceso o unidad</option>
+                      {[...servicios].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((sv) => <option key={sv.name} value={sv.name}>{sv.name}</option>)}
+                    </select>
+                  </label>
+                  {nuevaEsNuevoServicio && (
+                    <>
+                      <label className="text-[11px] text-slate-600 font-medium">
+                        Nombre
+                        <input
+                          autoFocus
+                          value={nueva.nombre}
+                          onChange={(e) => setNueva({ ...nueva, nombre: e.target.value })}
+                          placeholder="Ej. Unidad Paciente Crítico"
+                          className="mt-0.5 w-full text-xs rounded-md border border-slate-300 px-2 py-1.5 bg-white"
+                        />
+                      </label>
+                      <label className="text-[11px] text-slate-600 font-medium">
+                        Especialidad del catálogo
+                        <select
+                          value={nueva.especialidad}
+                          onChange={(e) => setNueva({ ...nueva, especialidad: e.target.value })}
+                          className="mt-0.5 w-full text-xs rounded-md border border-slate-300 px-2 py-1.5 bg-white"
+                        >
+                          <option value="No Aplica">No Aplica</option>
+                          {especialidadesTodas.map((e) => <option key={e} value={e}>{e}</option>)}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                  <label className="text-[11px] text-slate-600 font-medium">
+                    Programación
+                    <select
+                      value={nueva.programa}
+                      onChange={(e) => setNueva({ ...nueva, programa: e.target.value })}
+                      className="mt-0.5 w-full text-xs rounded-md border border-slate-300 px-2 py-1.5 bg-white"
+                    >
+                      {Object.entries(PROGRAMAS_AGENDA).map(([k, v]) => <option key={k} value={k}>{v.corto}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[11px] text-slate-600 font-medium">
+                    Responsable <span className="font-normal text-slate-400">(opcional)</span>
+                    <input
+                      value={nueva.responsable}
+                      onChange={(e) => setNueva({ ...nueva, responsable: e.target.value })}
+                      placeholder="Referente de Programación"
+                      className="mt-0.5 w-full text-xs rounded-md border border-slate-300 px-2 py-1.5 bg-white"
+                    />
+                  </label>
+                </div>
+                {nuevaRepetida && <div className="text-[11px] text-[#B6522F]">{nueva.servicio} ya tiene agenda {PROGRAMAS_AGENDA[nueva.programa].corto.toLowerCase()} {periodo}: elígela en la lista.</div>}
+                {servicioYaExiste && <div className="text-[11px] text-[#B6522F]">Ya existe un servicio con ese nombre: elígelo en la lista de servicios.</div>}
+                <div className="flex items-center justify-end gap-2">
+                  <button onClick={() => setNueva(null)} disabled={creandoAgenda} className="text-xs px-2.5 py-1 rounded-md border border-slate-300 text-slate-600 bg-white">Cancelar</button>
+                  <button
+                    onClick={crearAgenda}
+                    disabled={!nombreNueva || nuevaRepetida || servicioYaExiste || creandoAgenda}
+                    style={{ background: '#4C7C74' }}
+                    className="text-xs px-2.5 py-1 rounded-md text-white font-medium flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {creandoAgenda ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} Crear y elegir
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           {error && <div className="rounded-lg bg-[#FBEEE8] px-3 py-2 text-xs text-[#B6522F]">{error}</div>}
         </div>
@@ -7991,7 +9326,7 @@ function VincularPorNombreDialog({ periodo, onCerrar, onGuardado }) {
   );
 }
 
-function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar, agendas = [], puedeAgregarAAgenda = false, onAgregarAAgenda, periodo, onVinculadosPorNombre }) {
+function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta, onSubirPlanilla, onRecargar, agendas = [], puedeAgregarAAgenda = false, onAgregarAAgenda, servicios = [], onCrearAgenda = null, periodo, onVinculadosPorNombre }) {
   const [vinculando, setVinculando] = useState(false);
   // Un archivo de Dotación por dispositivo: `subiendo` guarda cuál se está cargando.
   const [subiendo, setSubiendo] = useState('');
@@ -8031,7 +9366,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   const [filtroLeyes, setFiltroLeyes] = useState([]);
   const [filtroUnidades, setFiltroUnidades] = useState([]);
   const [filtroServicios, setFiltroServicios] = useState([]);
-  const [filtroTurno, setFiltroTurno] = useState('todos'); // 'todos' | 'con' | 'sin'
+  const [filtroTurno, setFiltroTurno] = useState('todos'); // 'todos' | 'con' | 'residencia' | 'cuarto' | 'sin' | 'liberado'
   const [filtroDispositivo, setFiltroDispositivo] = useState(''); // '' = todos los archivos de Dotación
   const nombreDispositivo = (id) => DISPOSITIVOS_RRHH.find((d) => d.id === id)?.corto || id;
   const todos = resumen?.items || [];
@@ -8147,7 +9482,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       (filtroLeyes.length === 0 || filtroLeyes.includes(leyDe(i))) &&
       (filtroUnidades.length === 0 || unidadesDe(i).some((u) => filtroUnidades.includes(u))) &&
       (filtroServicios.length === 0 || (i.sinAgendar ? filtroServicios.includes(i.directivo ? servicioMarca(tipoMarca(i)) : SIN_SERVICIO) : (i.servicios || []).some((s) => filtroServicios.includes(s)))) &&
-      (filtroTurno === 'todos' || (filtroTurno === 'liberado' ? i.liberadoGuardia : filtroTurno === 'con' ? i.tieneTurno : !i.tieneTurno)) &&
+      (filtroTurno === 'todos' || (filtroTurno === 'liberado' ? i.liberadoGuardia : filtroTurno === 'con' ? i.tieneTurno : filtroTurno === 'residencia' || filtroTurno === 'cuarto' ? i.tipoTurno === filtroTurno : !i.tieneTurno)) &&
       (!filtroDispositivo || (i.dispositivos || ['HOSPITAL']).includes(filtroDispositivo)) &&
       (!q || claveActividad(`${i.nombre} ${i.rut} ${i.cargo || ''} ${i.unidad || ''} ${i.directivo?.cargo || ''} ${(i.correlativos || []).join(' ')}`).includes(q))
     );
@@ -8160,7 +9495,42 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
   const nOtrasAreas = personas(esOtraArea);
   const nSugeridos = personas((i) => i.sugerenciaDirectivo);
   const conPendientes = base.filter((i) => cumpleEstado(i, 'pendientes')).length;
-  const items = useMemo(() => base.filter((i) => cumpleEstado(i, vista)), [base, vista]);
+  // Orden por columna (clic en el encabezado; segundo clic invierte). Sin orden = el del servidor.
+  const [orden, setOrden] = useState({ col: null, dir: 1 });
+  const valorOrden = {
+    nombre: (i) => i.nombre || '',
+    rut: (i) => Number(i.rut) || 0,
+    correlativo: (i) => (i.correlativos || []).join(' / '),
+    ley: (i) => (i.ley ? leyDe(i) : ''),
+    planta: (i) => HR_PLANTA_LABEL[i.planta] || i.planta || '',
+    cargo: (i) => i.cargo || '',
+    unidad: (i) => i.unidad || '',
+    servicio: (i) => (i.sinAgendar ? '' : (i.servicios || []).join(', ')),
+    contratadas: (i) => i.horasContratadas || 0,
+    programadas: (i) => i.horasProgramadas || 0,
+    pendientes: (i) => i.horasPendientes || 0,
+  };
+  const items = useMemo(() => {
+    const filtrados = base.filter((i) => cumpleEstado(i, vista));
+    if (!orden.col) return filtrados;
+    const v = valorOrden[orden.col];
+    // Los vacíos van siempre al final, en cualquier sentido.
+    return [...filtrados].sort((a, b) => {
+      const x = v(a); const y = v(b);
+      if (x === '' || y === '') return x === y ? 0 : x === '' ? 1 : -1;
+      const c = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'es', { numeric: true, sensitivity: 'base' });
+      return c * orden.dir;
+    });
+  }, [base, vista, orden]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ordenarPor = (col) => setOrden((o) => (o.col === col ? (o.dir === 1 ? { col, dir: -1 } : { col: null, dir: 1 }) : { col, dir: 1 }));
+  const Th = ({ col, children, derecha = false, title }) => (
+    <th className={`${derecha ? 'text-right' : 'text-left'} px-3 py-2 font-medium`} title={title}>
+      <button onClick={() => ordenarPor(col)} className={`inline-flex items-center gap-0.5 hover:text-slate-800 ${orden.col === col ? 'text-slate-800' : ''}`} title={title || 'Ordenar'}>
+        {children}
+        <span className="text-[9px] w-2">{orden.col === col ? (orden.dir === 1 ? '▲' : '▼') : ''}</span>
+      </button>
+    </th>
+  );
   const hayFiltros = vista !== 'todos' || busqueda.trim() || filtroCargos.length || filtroLeyes.length || filtroUnidades.length || filtroServicios.length || filtroTurno !== 'todos' || filtroDispositivo;
   function limpiarFiltros() {
     setVista('todos'); setBusqueda(''); setFiltroCargos([]); setFiltroLeyes([]); setFiltroUnidades([]); setFiltroServicios([]); setFiltroTurno('todos'); setFiltroDispositivo('');
@@ -8172,7 +9542,7 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
       'Contratos del RUT': i.contratosDelRut || 1,
       Dispositivo: (i.dispositivos || ['HOSPITAL']).map(nombreDispositivo).join(' / '),
       Planta: HR_PLANTA_LABEL[i.planta] || i.planta, Cargo: i.cargo || '', Unidad: i.unidad || '',
-      Turno: i.tieneTurno ? 'Sí' : 'No', 'Liberado de guardia': i.liberadoGuardia ? (i.liberadoDotacion ? 'Sí (LG Dotación)' : 'Sí (marcado)') : 'No', Observaciones: i.observacion || '', Estado: i.directivo ? marca(i).etiqueta : i.sinAgendar ? 'Sin programar' : 'Programado',
+      Turno: i.tipoTurno === 'cuarto' ? 'Cuarto turno (Ley 18.834)' : i.tipoTurno === 'residencia' ? 'Residencia médica (19.664 + turno)' : i.tieneTurno ? 'Sí' : 'No', 'Liberado de guardia': i.liberadoGuardia ? (i.liberadoDotacion ? 'Sí (LG Dotación)' : 'Sí (marcado)') : 'No', Observaciones: i.observacion || '', Estado: i.directivo ? marca(i).etiqueta : i.sinAgendar ? 'Sin programar' : 'Programado',
       'Marca (horas sin agenda)': i.directivo ? marca(i).etiqueta : '',
       'Cargo / unidad marcado': i.directivo?.cargo || '',
       'Servicio(s) programado(s)': (i.servicios || []).join(', '),
@@ -8351,7 +9721,9 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
             <FiltroMultiServicio servicios={[SIN_SERVICIO, ...Object.keys(MARCAS_RRHH).map(servicioMarca), ...opcionesServicio]} seleccionados={filtroServicios} onCambiar={setFiltroServicios} textoTodos="Todos los servicios programados" plural="servicios" />
             <select value={filtroTurno} onChange={(e) => setFiltroTurno(e.target.value)} className="text-xs rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
               <option value="todos">Con y sin turno</option>
-              <option value="con">Con turno (Ley 15.076)</option>
+              <option value="con">Con turno (cualquier tipo)</option>
+              <option value="residencia">Residencia médica (19.664 + 15.076)</option>
+              <option value="cuarto">Cuarto turno (Ley 18.834)</option>
               <option value="sin">Sin turno</option>
               <option value="liberado">Liberados de guardia (15.076 diurno)</option>
             </select>
@@ -8394,6 +9766,8 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
           agendas={agendas}
           periodo={resumen?.periodo}
           onAgregar={agregarAAgenda}
+          servicios={servicios}
+          onCrearAgenda={onCrearAgenda}
           onCerrar={() => setParaAgregar(null)}
         />
       )}
@@ -8416,17 +9790,17 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                   />
                 </th>
               )}
-              <th className="text-left px-3 py-2 font-medium">Nombre</th>
-              <th className="text-left px-3 py-2 font-medium">RUT</th>
-              <th className="text-left px-3 py-2 font-medium" title="Correlativo de contrato en Dotación">Correl.</th>
-              <th className="text-left px-3 py-2 font-medium">Ley</th>
-              {verPlanta && <th className="text-left px-3 py-2 font-medium">Planta</th>}
-              <th className="text-left px-3 py-2 font-medium">Cargo</th>
-              <th className="text-left px-3 py-2 font-medium">Unidad</th>
-              <th className="text-left px-3 py-2 font-medium">Servicio(s) programado(s)</th>
-              <th className="text-right px-3 py-2 font-medium">Contratadas</th>
-              <th className="text-right px-3 py-2 font-medium">Programadas</th>
-              <th className="text-right px-3 py-2 font-medium">Pendientes</th>
+              {Th({ col: 'nombre', children: 'Nombre' })}
+              {Th({ col: 'rut', children: 'RUT' })}
+              {Th({ col: 'correlativo', children: 'Correl.', title: 'Correlativo de contrato en Dotación' })}
+              {Th({ col: 'ley', children: 'Ley' })}
+              {verPlanta && Th({ col: 'planta', children: 'Planta' })}
+              {Th({ col: 'cargo', children: 'Cargo' })}
+              {Th({ col: 'unidad', children: 'Unidad' })}
+              {Th({ col: 'servicio', children: 'Servicio(s) programado(s)' })}
+              {Th({ col: 'contratadas', children: 'Contratadas', derecha: true })}
+              {Th({ col: 'programadas', children: 'Programadas', derecha: true })}
+              {Th({ col: 'pendientes', children: 'Pendientes', derecha: true })}
             </tr>
           </thead>
           <tbody>
@@ -8439,7 +9813,9 @@ function RecursosHumanosTab({ resumen, cargando, error, planta, onCambiarPlanta,
                 )}
                 <td className="px-3 py-1.5 text-slate-700">
                   {i.nombre}
-                  {i.tieneTurno && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full">Turno</span>}
+                  {i.tieneTurno && (i.tipoTurno === 'cuarto'
+                    ? <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#7A5A12] bg-[#FBF3DF] px-1.5 py-0.5 rounded-full" title="Cuarto turno Ley 18.834 (sistema de turno en la Dotación): el turno es su jornada; sus bloques de turno cuentan como horas programadas y no se aplica el ajuste de residencia médica.">Cuarto turno</span>
+                    : <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#B6522F] bg-[#FBEEE8] px-1.5 py-0.5 rounded-full" title={i.tipoTurno === 'residencia' ? 'Residencia médica: contrato Ley 19.664 con contrato de turno (15.076 u honorarios de turno).' : 'Contrato con sistema de turno en la Dotación.'}>Turno</span>)}
                   {i.observacion === 'PAO' && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#3D6A99] bg-[#EAF1F8] px-1.5 py-0.5 rounded-full" title="Periodo Asistencial Obligatorio (Observaciones de la Dotación)">PAO</span>}
                   {i.observacion === 'BECA' && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#3D6A99] bg-[#EAF1F8] px-1.5 py-0.5 rounded-full" title="Becario (Observaciones de la Dotación)">Becario</span>}
                   {i.observacion && !['LG', 'PAO', 'BECA'].includes(i.observacion) && <span className="ml-1.5 inline-block text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-full" title="Observaciones de la Dotación">{i.observacion}</span>}
@@ -9220,6 +10596,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authUser, setAuthUser] = useState(null);
   const [services, setServices] = useState(SERVICIOS.map((name) => ({ name, specialtyCatalog: ESPECIALIDAD_POR_SERVICIO[name] || 'No Aplica' })));
+  const especialidadPorServicio = useMemo(() => Object.fromEntries(services.map((s) => [s.name, s.specialtyCatalog])), [services]);
   const [agendas, setAgendas] = useState([]);
   // Periodo de programación activo (año). null = aún no elegido -> se usa el más reciente con
   // agendas. Toda la plataforma (tablero, resumen, historial, RRHH, pabellón) muestra solo este
@@ -9495,6 +10872,30 @@ export default function App() {
   }
 
   // Desde la nómina de RRHH: agrega funcionarios de Dotación a una agenda, sin bloques.
+  // Agenda vacía creada desde RRHH: queda confirmada (visible en las listas) con vigencia de todo el periodo.
+  async function handleCrearAgendaDesdeRrhh({ servicio, servicioNuevo, programa, jefe }) {
+    const desde = `${periodo}-01-01`;
+    const hasta = `${periodo}-12-31`;
+    const nueva = {
+      ...makeAgenda(servicio, jefe, horasDesdeBloquesProf([]), `${formatoFechaCorta(desde)} – ${formatoFechaCorta(hasta)}`, null, null, distribucionDesdeBloquesProf([]), [], [], false, desde, hasta),
+      periodo, programa, ...(servicioNuevo ? { servicioNuevo } : {}),
+    };
+    let creada;
+    try {
+      creada = await createAgenda(nueva);
+    } catch (error) {
+      let mensaje = error.message;
+      try { mensaje = JSON.parse(error.message).error || mensaje; } catch { /* texto plano */ }
+      throw new Error(mensaje);
+    }
+    if (servicioNuevo) {
+      setServices((s) => [...s, { id: creada.servicioId, name: creada.servicio, chiefName: jefe, specialtyCatalog: servicioNuevo.especialidad }]
+        .sort((x, y) => x.name.localeCompare(y.name, 'es')));
+    }
+    setAgendas((a) => [...a.filter((item) => item.id !== creada.id), creada]);
+    return creada;
+  }
+
   async function handleAgregarDesdeRrhh(agendaExternalId, personas) {
     const agregados = [];
     try {
@@ -9936,6 +11337,7 @@ export default function App() {
         {[
           { id: 'tablero', label: 'Tablero', icon: LayoutGrid },
           { id: 'resumen', label: 'Resumen de Horas', icon: BarChart3 },
+          ...(HR_ROLES.includes(role) ? [{ id: 'programacion', label: 'Resumen Programación', icon: ClipboardList }] : []),
           { id: 'historial', label: 'Historial', icon: History },
           ...(role === 'admin' ? [{ id: 'usuarios', label: 'Usuarios', icon: Users }] : []),
           ...(HR_ROLES.includes(role) ? [{ id: 'rrhh', label: 'Recursos Humanos', icon: IdCard }] : []),
@@ -9991,32 +11393,22 @@ export default function App() {
                 </span>
               )}
             </div>
-            <div className="flex gap-3 h-[calc(100%-44px)] min-w-max">
+            <div className="flex gap-1 h-[calc(100%-44px)] min-w-max">
               {COLUMN_ORDER.map((estado) => (
-                <div key={estado} className="w-60 flex flex-col shrink-0">
-                  <div className="flex items-center justify-between mb-2 px-0.5">
-                    <span className="text-xs font-semibold" style={{ color: ESTADOS[estado].color }}>{ESTADOS[estado].label}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">{columnas[estado].length}</span>
-                  </div>
-                  <div className="space-y-2 overflow-y-auto flex-1 pb-2">
-                    {columnas[estado].map((a) => (
-                      <AgendaCard key={a.id} agenda={a} onOpen={setSelected} />
-                    ))}
-                    {estado === 'borrador' && ['jefe_servicio', 'referente_programacion', 'admin'].includes(role) && (
-                      <button
-                        onClick={() => setShowNuevo(true)}
-                        className="w-full flex items-center justify-center gap-1.5 text-xs text-slate-400 border border-dashed border-slate-300 rounded-xl py-2.5 hover:border-slate-400 hover:text-slate-600"
-                      >
-                        <Plus size={13} /> Nueva agenda
-                      </button>
-                    )}
-                  </div>
-                </div>
+                <ColumnaTablero
+                  key={estado}
+                  estado={estado}
+                  agendas={columnas[estado]}
+                  onOpen={setSelected}
+                  puedeCrear={estado === 'borrador' && ['jefe_servicio', 'referente_programacion', 'admin'].includes(role)}
+                  onNueva={() => setShowNuevo(true)}
+                />
               ))}
             </div>
           </div>
         )}
-        {tab === 'resumen' && <ResumenDashboardTab agendas={agendasVisibles} periodo={periodo} periodos={opcionesPeriodo} />}
+        {tab === 'resumen' && <ResumenDashboardTab agendas={agendasVisibles} periodo={periodo} periodos={opcionesPeriodo} especialidadPorServicio={especialidadPorServicio} />}
+        {tab === 'programacion' && HR_ROLES.includes(role) && <ResumenProgramacionTab periodo={periodo} periodos={opcionesPeriodo} />}
         {tab === 'historial' && <HistorialAgendasTab agendas={agendasVisibles} onAbrir={setSelected} />}
         {tab === 'usuarios' && role === 'admin' && (
           <UsuariosAdminTab
@@ -10038,6 +11430,8 @@ export default function App() {
             agendas={agendasDelPeriodo.filter((a) => !a.pendienteConfirmar)}
             puedeAgregarAAgenda={IMPORT_AGENDA_ROLES.includes(role)}
             onAgregarAAgenda={handleAgregarDesdeRrhh}
+            servicios={services}
+            onCrearAgenda={IMPORT_AGENDA_ROLES.includes(role) ? handleCrearAgendaDesdeRrhh : null}
             periodo={periodo}
             onVinculadosPorNombre={async () => {
               refreshHrSummary(plantaRrhh);
@@ -10127,6 +11521,7 @@ export default function App() {
       {agendaEnEditor && (
         <EditorProgramacion
           titulo={agendaEnEditor.servicio}
+          periodo={agendaEnEditor.periodo}
           subtitulo={`${agendaEnEditor.mes} · v${agendaEnEditor.version}`}
           estado={agendaEnEditor.estado}
           role={role}

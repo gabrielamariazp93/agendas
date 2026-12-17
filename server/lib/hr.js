@@ -106,6 +106,13 @@ function parseHojaRrhhProgramacion(workbook, sheetName) {
     turno: findColumnIndex(header, ['Sistema de Turno']),
     // "Observaciones debe Identificar (Liberado de Guardia (LG)/Periodo Asistencial Obligatorio(PAO)/Becario (BECA))"
     observacion: findColumnIndex(header, ['Observaciones']),
+    // Para calcular como la planilla: descuentos semanales (min) y días laborales por semestre
+    // (columnas calculadas por la planilla; se leen con su último valor guardado en Excel).
+    lactancia: findColumnIndex(header, ['Tiempo de Lactancia']),
+    colacion: findColumnIndex(header, ['Tiempo de colación', 'Tiempo de colacion']),
+    gremial: findColumnIndex(header, ['Tiempo de permiso gremial']),
+    dias1: findColumnIndex(header, ['Días Laborales 1 Sem', 'Dias Laborales 1 Sem']),
+    dias2: findColumnIndex(header, ['Días Laborales 2 Sem', 'Dias Laborales 2 Sem']),
   };
   const faltan = ['rut', 'nombre', 'ley', 'titulo'].filter((k) => col[k] === -1);
   if (faltan.length) throw new Error(`No se encontraron las columnas: ${faltan.join(', ')} en la hoja "${sheetName}".`);
@@ -142,6 +149,14 @@ function parseHojaRrhhProgramacion(workbook, sheetName) {
       numeroHoras: horasEfectivas ?? horasContrato,
       horasContrato,
       sistemaTurno: col.turno !== -1 && normalizeText(row[col.turno]) === 'SI',
+      // Texto tal cual (Si / No / Honorario por prestación): la producción divide por 5 días si es
+      // "No" y por 7 en otro caso.
+      turnoTexto: col.turno !== -1 && row[col.turno] != null ? String(row[col.turno]).trim() || null : null,
+      minDescuentoSemanal: ['lactancia', 'colacion', 'gremial'].some((k) => col[k] !== -1)
+        ? ['lactancia', 'colacion', 'gremial'].reduce((sum, k) => sum + (col[k] !== -1 ? num(row[col[k]]) || 0 : 0), 0)
+        : null,
+      diasLaborales1: col.dias1 !== -1 ? num(row[col.dias1]) : null,
+      diasLaborales2: col.dias2 !== -1 ? num(row[col.dias2]) : null,
       observacion: col.observacion !== -1 ? observacionRrhh(row[col.observacion]) : null,
       unidadDescripcion: col.unidad !== -1 ? String(row[col.unidad] ?? '').trim() || null : null,
       cargo: titulo || null,

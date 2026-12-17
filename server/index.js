@@ -27,8 +27,10 @@ import {
 } from './lib/agendas.js';
 import { construirHtmlOffline, normalizarTrabajoOffline, reemplazarProfesionalesYBloques, trabajoDesdeHtml } from './lib/agendaOffline.js';
 import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js';
-import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato } from './lib/resumenMinisterial.js';
-import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, esContratoDeTurno, marcarLiberados } from './lib/rotacion.js';
+import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato, dispositivoDeFila } from './lib/resumenMinisterial.js';
+import { llenarPlanillaMinsal, deisDePlanilla } from './lib/planillaMinsal.js';
+import { cargarPlantillaResumen, calcularFilasPlanilla, evaluarResumenPlanilla } from './lib/resumenPlanilla.js';
+import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, esContratoDeTurno, marcarLiberados, tipoTurno } from './lib/rotacion.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
 import { registrarRutasCostos } from './lib/costos.js';
@@ -123,6 +125,13 @@ app.use((req, res, next) => {
       if (!id || id === 'sync' || id === 'import-excel') revisarTodasLasAgendas = true;
       else agendasSucias.add(id);
     });
+  }
+  next();
+});
+// Toda edición exitosa de agendas o Dotación pide revisar el Resumen Programación en vivo.
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && /^\/api\/(agendas|hr|extraccion)/.test(req.path) && !/import-excel\/preview$/.test(req.path)) {
+    res.on('finish', () => { if (res.statusCode < 400) avisarCambioProgramacion(); });
   }
   next();
 });
@@ -1101,6 +1110,263 @@ app.get('/api/reports/resumen-ministerial', async (req, res) => {
   res.send(buffer);
 });
 
+// Filas de programación de un dispositivo (las mismas del formato ministerial) para la planilla
+// Minsal y para el Resumen Programación calculado en el sistema.
+// Caché: armar la programación baja todas las agendas del periodo (lento por la red del hospital).
+// Se reutiliza mientras no cambien agendas, profesionales, bloques, Dotación, directivos ni
+// liberados (y como máximo 10 minutos, por cambios que no dejan rastro en esos sellos).
+const cacheProgramacion = new Map();
+async function selloProgramacion(periodo) {
+  const [ag, prof, bloques, contratos, directivos, liberados] = await Promise.all([
+    prisma.agenda.aggregate({ where: { planningPeriod: periodo }, _max: { updatedAt: true, lastUpdated: true }, _count: { _all: true } }),
+    prisma.agendaProfessional.aggregate({ where: { agenda: { planningPeriod: periodo } }, _max: { updatedAt: true }, _count: { _all: true } }),
+    prisma.agendaBlock.count({ where: { agenda: { planningPeriod: periodo } } }),
+    prisma.hrContract.aggregate({ _max: { createdAt: true }, _count: { _all: true } }),
+    prisma.hrDirectivo.count(),
+    prisma.hrLiberadoGuardia.count(),
+  ]);
+  return JSON.stringify([ag._max.updatedAt, String(ag._max.lastUpdated ?? ''), ag._count._all, prof._max.updatedAt, prof._count._all, bloques,
+    contratos._max.createdAt, contratos._count._all, directivos, liberados]);
+}
+async function programacionPorDispositivo(periodo, dispositivo) {
+  const id = `${periodo}|${dispositivo}`;
+  const sello = await selloProgramacion(periodo);
+  const previo = cacheProgramacion.get(id);
+  if (previo && previo.sello === sello && Date.now() - previo.hora < 10 * 60 * 1000) return previo.datos;
+  const datos = await programacionPorDispositivoSinCache(periodo, dispositivo);
+  cacheProgramacion.set(id, { sello, hora: Date.now(), datos });
+  return datos;
+}
+async function programacionPorDispositivoSinCache(periodo, dispositivo) {
+  const [agendas, contratos, catalogo, directivos, liberados] = await Promise.all([
+    prisma.agenda.findMany({
+      where: { planningPeriod: periodo },
+      select: {
+        serviceName: true,
+        serviceSpecialty: true,
+        professionals: { select: { id: true, name: true, type: true, rut: true, specialtyCatalog: true, hrContrato: true, comisionServicio: true, comisionOrigen: true, comisionHoras: true, rotacionSemanas: true, rotacionInicio: true, hasTurno: true } },
+        blocks: {
+          select: {
+            professionalId: true, process: true, activity: true, durationMinutes: true, isShift: true, ley: true, specialty: true, day: true,
+            hasPerformance: true, performance: true, isClinical: true,
+            catalogActivity: { select: { specialty: true, activity: true, rawType: true, rawPerformanceFlag: true, isClinical: true, hasPerformance: true } },
+          },
+        },
+      },
+    }),
+    prisma.hrContract.findMany(),
+    prisma.catalogActivity.findMany({
+      select: { process: true, profession: true, specialty: true, activity: true, rawType: true, rawPerformanceFlag: true, isClinical: true, hasPerformance: true },
+    }),
+    prisma.hrDirectivo.findMany(),
+    rutsLiberadosGuardia(),
+  ]);
+  const unicos = sinContratosRepetidos(contratos);
+  const { filas, avisos } = construirResumenMinisterial({ agendas, contratos: unicos, catalogo, directivos, liberados, dispositivo });
+  return { filas, avisos, contratosDispositivo: contratos.filter((c) => (c.dispositivo || 'HOSPITAL') === dispositivo) };
+}
+
+// Separa las filas sin RUT (la planilla no las puede cruzar con RRHH).
+function filasConRut(filas) {
+  const sinRut = new Set();
+  const conRut = Object.fromEntries(Object.entries(filas).map(([hoja, lista]) => [hoja, lista.filter((f) => {
+    if (f.rut) return true;
+    sinRut.add(String(f.nombre).replace(/^RUN No encontrado en RRHH \((.*)\)$/, '$1'));
+    return false;
+  })]));
+  return { conRut, sinRut: [...sinRut].sort((a, b) => a.localeCompare(b, 'es')) };
+}
+
+// Resumen Programación calculado en el sistema con las fórmulas de la planilla Minsal.
+async function calcularResumenPlanilla(periodo, dispositivo) {
+  const { filas, contratosDispositivo } = await programacionPorDispositivoSinCache(periodo, dispositivo);
+  const { conRut, sinRut } = filasConRut(filas);
+  const plantilla = cargarPlantillaResumen(periodo);
+  const filasPlanilla = calcularFilasPlanilla({ filas: conRut, contratos: contratosDispositivo, plantilla, dispositivo });
+  const grilla = evaluarResumenPlanilla({ plantilla, filasPlanilla });
+  const contar = (lista, pred) => lista.filter(pred).length;
+  const todas = [...filasPlanilla.medicos, ...filasPlanilla.no_medicos];
+  return {
+    resumen: {
+      periodo, dispositivo, plantilla: plantilla.origen,
+      grilla,
+      conteo: {
+        medicos: filasPlanilla.medicos.length,
+        noMedicos: filasPlanilla.no_medicos.length,
+        horasMedicos: Math.round(filasPlanilla.medicos.reduce((s, f) => s + (Number(f.horas) || 0), 0) * 10) / 10,
+        horasNoMedicos: Math.round(filasPlanilla.no_medicos.reduce((s, f) => s + (Number(f.horas) || 0), 0) * 10) / 10,
+        faltaContrato: contar(todas, (f) => !f.existeSirh),
+        actNoIdent: contar(todas, (f) => typeof f.idActividad !== 'number'),
+        tipoNoEncontrado: contar(todas, (f) => f.tipoPlanilla === 'No Encontrado'),
+        conDelta: contar(todas, (f) => f.existeSirh && Math.abs(f.deltaPlanilla) > 0.05),
+      },
+      avisos: {
+        sinRut,
+        faltaContrato: [...new Set(todas.filter((f) => !f.existeSirh).map((f) => f.nombre))].sort((a, b) => a.localeCompare(b, 'es')),
+        sinDias: filasPlanilla.sinDias,
+      },
+    },
+    filas: { medicos: filasPlanilla.medicos, noMedicos: filasPlanilla.no_medicos },
+  };
+}
+
+// Resumen "en vivo": el servidor guarda el último resultado de cada periodo/dispositivo consultado
+// y lo vuelve a calcular en segundo plano cuando cambian agendas, profesionales, bloques o Dotación
+// (por una edición en este servidor o en otro que use la misma base). Mientras recalcula sigue
+// entregando el resultado anterior, así la pantalla nunca queda esperando.
+const resumenVivo = new Map(); // `${periodo}|${dispositivo}` -> { periodo, dispositivo, sello, actualizado, datos, error, promesa, ultimoUso, ultimaRevision }
+const USO_VIGENTE_MS = 12 * 60 * 60 * 1000;
+function entradaResumenVivo(periodo, dispositivo) {
+  const id = `${periodo}|${dispositivo}`;
+  if (!resumenVivo.has(id)) resumenVivo.set(id, { periodo, dispositivo, sello: null, actualizado: null, datos: null, error: null, promesa: null, ultimoUso: Date.now(), ultimaRevision: 0 });
+  return resumenVivo.get(id);
+}
+function recalcularResumenVivo(entrada) {
+  if (entrada.promesa) { entrada.pendiente = true; return entrada.promesa; }
+  entrada.promesa = (async () => {
+    try {
+      do {
+        entrada.pendiente = false;
+        const sello = await selloProgramacion(entrada.periodo);
+        entrada.datos = await calcularResumenPlanilla(entrada.periodo, entrada.dispositivo);
+        entrada.sello = sello;
+        entrada.actualizado = new Date().toISOString();
+        entrada.error = null;
+        entrada.ultimaRevision = Date.now();
+      } while (entrada.pendiente); // hubo cambios mientras calculaba
+    } catch (err) {
+      console.error('resumen-planilla (recalculo)', err);
+      entrada.error = err.message || 'No se pudo calcular el resumen.';
+    } finally {
+      entrada.promesa = null;
+    }
+  })();
+  return entrada.promesa;
+}
+// Revisa si cambió algo (consulta liviana de sellos) y, si cambió, recalcula en segundo plano.
+async function revisarResumenVivo(entrada) {
+  if (entrada.promesa) return;
+  entrada.ultimaRevision = Date.now();
+  try {
+    const sello = await selloProgramacion(entrada.periodo);
+    if (sello !== entrada.sello) recalcularResumenVivo(entrada);
+  } catch (_e) { /* red inestable: se revisa en la próxima vuelta */ }
+}
+// Tras una edición en este servidor: revisión pronta (con pausa, para juntar varias ediciones seguidas).
+let temporizadorResumenVivo = null;
+function avisarCambioProgramacion() {
+  clearTimeout(temporizadorResumenVivo);
+  temporizadorResumenVivo = setTimeout(() => {
+    for (const entrada of resumenVivo.values()) if (Date.now() - entrada.ultimoUso < USO_VIGENTE_MS) revisarResumenVivo(entrada);
+  }, 8000);
+}
+// (El aviso tras cada edición se engancha al inicio, junto a los demás middlewares.)
+// Cambios hechos desde otro servidor (ej. la versión web y la local comparten base): revisión periódica.
+setInterval(() => {
+  for (const entrada of resumenVivo.values()) if (Date.now() - entrada.ultimoUso < USO_VIGENTE_MS) revisarResumenVivo(entrada);
+}, 2 * 60 * 1000).unref();
+
+// ?periodo=2027&dispositivo=HOSPITAL; &detalle=1 agrega las filas calculadas; &desde=<actualizado>
+// responde { sinCambios: true } si no hay una versión más nueva que la que ya tiene la pantalla.
+app.get('/api/reports/resumen-planilla', async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  try {
+    const periodo = await resolvePeriodo(req);
+    const dispositivo = DISPOSITIVO_IDS.includes(req.query.dispositivo) && req.query.dispositivo !== 'ODONTOLOGIA' ? req.query.dispositivo : 'HOSPITAL';
+    const entrada = entradaResumenVivo(periodo, dispositivo);
+    entrada.ultimoUso = Date.now();
+    if (!entrada.datos) {
+      await recalcularResumenVivo(entrada);
+      if (!entrada.datos) { res.status(500).json({ error: entrada.error || 'No se pudo calcular el resumen.' }); return; }
+    } else if (Date.now() - entrada.ultimaRevision > 30 * 1000) {
+      revisarResumenVivo(entrada);
+    }
+    const estado = { actualizado: entrada.actualizado, calculando: !!entrada.promesa, error: entrada.error };
+    if (req.query.desde && req.query.desde === entrada.actualizado && !req.query.detalle) { res.json({ sinCambios: true, ...estado }); return; }
+    res.json({ ...entrada.datos.resumen, ...estado, ...(req.query.detalle ? { filas: entrada.datos.filas } : {}) });
+  } catch (err) {
+    console.error('resumen-planilla', err);
+    res.status(500).json({ error: err.message || 'No se pudo calcular el resumen.' });
+  }
+});
+
+// Proyección de producción de una agenda (servicio), por profesional y actividad, con la misma
+// lógica de la planilla Minsal: ROUND(horas semanales / 7 × rendimiento × días laborales del
+// semestre de su contrato en la hoja RRHH). Sale del Resumen Programación en vivo, así que se
+// actualiza solo cuando cambia la agenda. ?periodo=2027&servicio=<nombre del servicio>
+app.get('/api/reports/proyeccion-agenda', async (req, res) => {
+  if (!requireAuth(req, res)) return;
+  const servicio = typeof req.query.servicio === 'string' ? req.query.servicio.trim() : '';
+  if (!servicio) { res.status(400).json({ error: 'Falta el parámetro servicio.' }); return; }
+  const tieneAcceso = HR_ROLES.includes(req.authUser.role) || (req.authUser.role === 'jefe_servicio' && req.authUser.serviceNames?.includes(servicio));
+  if (!tieneAcceso) { res.status(403).json({ error: 'No autorizado para ver la proyección de este servicio.' }); return; }
+  try {
+    const periodo = await resolvePeriodo(req);
+    const dispositivos = [...new Set(['medicos', 'no_medicos'].map((h) => dispositivoDeFila(servicio, h)))].filter((d) => d !== 'ODONTOLOGIA');
+    const filas = [];
+    let actualizado = null;
+    let calculando = false;
+    for (const dispositivo of dispositivos) {
+      const entrada = entradaResumenVivo(periodo, dispositivo);
+      entrada.ultimoUso = Date.now();
+      if (!entrada.datos) await recalcularResumenVivo(entrada);
+      else if (Date.now() - entrada.ultimaRevision > 30 * 1000) revisarResumenVivo(entrada);
+      if (!entrada.datos) { res.status(500).json({ error: entrada.error || 'No se pudo calcular la proyección.' }); return; }
+      if (!actualizado || entrada.actualizado > actualizado) actualizado = entrada.actualizado;
+      calculando = calculando || !!entrada.promesa;
+      for (const [grupo, lista] of [['medicos', entrada.datos.filas.medicos], ['noMedicos', entrada.datos.filas.noMedicos]]) {
+        for (const f of lista) {
+          if (f.servicio !== servicio) continue;
+          filas.push({
+            grupo, nombreAgenda: f.nombreAgenda, nombre: f.nombre, correlativo: f.correlativo, proceso: f.proceso,
+            especialidad: f.grupo, actividad: f.actividad, horas: f.horas, rend: f.rend,
+            prod1: f.prod1, prod2: f.prod2, tipo: f.tipoPlanilla, existeSirh: f.existeSirh,
+          });
+        }
+      }
+    }
+    res.json({ periodo, servicio, actualizado, calculando, filas });
+  } catch (err) {
+    console.error('proyeccion-agenda', err);
+    res.status(500).json({ error: err.message || 'No se pudo calcular la proyección.' });
+  }
+});
+
+// Llena la planilla Minsal original ("Planilla programacion PM y PNM 20xx - <DEIS>") que sube la
+// usuaria: escribe la programación del periodo en "Programación Medica" / "Programación No Medica"
+// y deja que las fórmulas de la planilla (con su propia hoja RRHH) calculen el "Resumen
+// Programación". El dispositivo sale del DEIS del archivo. Las filas sin RUT no se escriben (la
+// planilla no las puede cruzar): se informan en el encabezado X-Avisos.
+const planillaUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024 } });
+app.post('/api/reports/planilla-minsal', planillaUpload.single('file'), async (req, res) => {
+  if (!requireRoles(req, res, HR_ROLES)) return;
+  if (!req.file?.buffer) { res.status(400).json({ error: 'Falta la planilla.' }); return; }
+  try {
+    const nombreArchivo = Buffer.from(req.file.originalname || '', 'latin1').toString('utf8');
+    const deis = deisDePlanilla(req.file.buffer, nombreArchivo);
+    const disp = DISPOSITIVOS.find((d) => d.deis === deis && d.id !== 'ODONTOLOGIA');
+    if (!disp) { res.status(400).json({ error: `No se reconoce el establecimiento de la planilla (DEIS ${deis ?? 'no encontrado'}).` }); return; }
+    const periodo = await resolvePeriodo(req);
+    const { filas } = await programacionPorDispositivo(periodo, disp.id);
+    const { conRut, sinRut } = filasConRut(filas);
+    const { buffer, detalle } = llenarPlanillaMinsal(req.file.buffer, conRut);
+    const avisos = {
+      dispositivo: disp.nombre, deis, periodo,
+      filas: detalle.map((d) => ({ hoja: d.hoja, filas: d.filasEscritas })),
+      sinRut,
+    };
+    const nombre = nombreArchivo.replace(/\.xlsx$/i, '') + ` - programacion ${periodo}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="planilla.xlsx"; filename*=UTF-8''${encodeURIComponent(nombre)}`);
+    res.setHeader('X-Avisos', encodeURIComponent(JSON.stringify(avisos)));
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Avisos');
+    res.send(buffer);
+  } catch (err) {
+    console.error('planilla-minsal', err);
+    res.status(400).json({ error: err.message || 'No se pudo llenar la planilla.' });
+  }
+});
+
 // Funciones/cargos de Dotación que sugieren un cargo directivo (solo sugerencia en la nómina).
 const DIRECTIVO_RE = /\b(DIRECTOR|SUBDIRECTOR|SUBDIRECCION|JEFE|JEFA|JEFATURA|COORDINADOR|COORDINADORA)\b/;
 
@@ -1231,7 +1497,7 @@ app.get('/api/hr/vincular-por-nombre', async (req, res) => {
     }));
     return {
       id: p.id, nombre: p.name, tipo: p.type,
-      servicio: p.agenda.serviceName + (p.agenda.programa && p.agenda.programa !== 'MEDICA' ? ` (${p.agenda.programa})` : ''),
+      servicio: p.agenda.serviceName + (p.agenda.programa && p.agenda.programa !== 'MEDICA' ? ` (${p.agenda.programa === 'TECNOLOGIA_MEDICA' ? 'Tecnología Médica' : 'Enfermería'})` : ''),
       nombreCorto: tokens.length < 2, candidatos,
     };
   });
@@ -1278,7 +1544,7 @@ app.get('/api/hr/summary', async (req, res) => {
 
   // Todo en paralelo. Las horas programadas se suman en la base (groupBy) en vez de bajar cada
   // bloque: con ~10 mil bloques eso tardaba ~20 s contra Neon.
-  const [{ cargas, stamp }, directivosRows, professionalsRaw, minutosPorProf, liberados] = await Promise.all([
+  const [{ cargas, stamp }, directivosRows, professionalsRaw, minutosPorProf, liberados, turnoPorProf] = await Promise.all([
     cargasDotacion(),
     prisma.hrDirectivo.findMany(),
     prisma.agendaProfessional.findMany({
@@ -1293,7 +1559,14 @@ app.get('/api/hr/summary', async (req, res) => {
       _sum: { durationMinutes: true },
     }),
     rutsLiberadosGuardia(),
+    // Bloques de turno: solo cuentan para quien está en cuarto turno Ley 18.834 (es su jornada).
+    prisma.agendaBlock.groupBy({
+      by: ['professionalId'],
+      where: { isShift: true, agenda: { planningPeriod: periodo } },
+      _sum: { durationMinutes: true },
+    }),
   ]);
+  const minTurnoBloques = new Map(turnoPorProf.map((g) => [g.professionalId, g._sum.durationMinutes || 0]));
   // Liberados de guardia: su contrato 15.076 es jornada diurna (no turno).
   const contracts = marcarLiberados((await contratosProfesionales(stamp)).filter((c) => plantas.includes(c.planta)), liberados);
   const directivos = new Map(directivosRows.map((d) => [d.rut, d]));
@@ -1348,6 +1621,14 @@ app.get('/api/hr/summary', async (req, res) => {
     }
     // Con turno: su jornada semanal se ajusta a las horas de su contrato Ley 19.664 (promedio del
     // ciclo de 6 semanas), en proporción. Con rotación detallada ya viene descontado por día.
+    // Cuarto turno (Ley 18.834 con sistema de turno): sus bloques de turno son su jornada.
+    const tipo = tipoTurno(contratosRut);
+    if (tipo === 'cuarto') {
+      matches = matches.map((p) => {
+        const extra = minTurnoBloques.get(p.id) || 0;
+        return extra ? { ...p, minutosJornada: p.minutosJornada + extra, minutos: p.minutos + extra } : p;
+      });
+    }
     const conAjuste = matches.filter((p) => p.hasTurno && !rotacionDe(p));
     const fTurno = factorAjusteTurno(conAjuste.reduce((s, p) => s + p.minutosJornada, 0) / 60, objetivoAjusteTurno(contratosRut));
     if (fTurno < 1) {
@@ -1420,6 +1701,8 @@ app.get('/api/hr/summary', async (req, res) => {
         planta: c.planta,
         dispositivos: [c.dispositivo || 'HOSPITAL'],
         tieneTurno: turno || (!c.liberadoGuardia && !!c.sistemaTurno) || tieneTurnoPersona,
+        // 'residencia' (19.664 + 15.076 u honorarios de turno) o 'cuarto' (Ley 18.834 con turno).
+        tipoTurno: tipo,
         liberadoGuardia: !!c.liberadoGuardia,
         // LG que viene de la Dotación (no se puede quitar desde aquí; se corrige en el archivo).
         liberadoDotacion: contratosRut.some((x) => x.observacion === 'LG'),
@@ -3824,6 +4107,12 @@ app.listen(port, host, () => {
     .catch((err) => console.warn('No se pudo precargar la Dotación:', err.message));
   agendasEnCache().catch((err) => console.warn('No se pudieron precargar las agendas:', err.message));
   paresCatalogo().catch((err) => console.warn('No se pudo precargar el catálogo:', err.message));
+  // Resumen Programación del Hospital para el último periodo con agendas: queda listo y en vivo.
+  setTimeout(() => {
+    prisma.agenda.findFirst({ orderBy: { planningPeriod: 'desc' }, select: { planningPeriod: true } })
+      .then((a) => { if (a?.planningPeriod) return recalcularResumenVivo(entradaResumenVivo(a.planningPeriod, 'HOSPITAL')); })
+      .catch((err) => console.warn('No se pudo precargar el Resumen Programación:', err.message));
+  }, 15000);
 });
 
 // Revisa vencimientos de vigencia al iniciar y luego cada 6 horas — suficiente para un

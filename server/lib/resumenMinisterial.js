@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { factorRotacion, rotacionDe, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, marcarLiberados } from './rotacion.js';
+import { factorRotacion, rotacionDe, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, marcarLiberados, tipoTurno } from './rotacion.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as XLSX from 'xlsx';
@@ -242,15 +242,27 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
   const factorTurnoPersona = new Map([...minJornadaTurno].map(([k, m]) => [k, factorAjusteTurno(m / 60, objetivoTurno(k))]));
   const ajustadosTurno = new Set();
   const turnoSinContrato = new Set();
+  // Cuarto turno (Ley 18.834 con sistema de turno): el turno es su jornada, sin ajuste de residencia.
+  const tipoTurnoPersona = (persona) => (persona.startsWith('rut:') ? tipoTurno(contratosPorRut.get(persona.slice(4)) || []) : null);
+  const cuartoTurno = new Map(); // nombre -> horas de turno incluidas
 
   // 1. Agregar bloques (sin turnos) por persona + proceso + especialidad + actividad.
   const filas = new Map();
   for (const agenda of agendas) {
     const profPorId = new Map(agenda.professionals.map((p) => [p.id, p]));
-    for (const b of agenda.blocks) {
-      if (b.isShift || !b.activity) continue;
-      const prof = profPorId.get(b.professionalId);
+    for (const b0 of agenda.blocks) {
+      const prof = profPorId.get(b0.professionalId);
       if (!prof) continue;
+      let b = b0;
+      if (b.isShift) {
+        // Residencia médica: el turno va aparte (no es jornada). Cuarto turno Ley 18.834: el turno
+        // es su jornada y se informa como actividad clínica del proceso donde lo hace.
+        if (tipoTurnoPersona(personaDe(prof)) !== 'cuarto') continue;
+        b = { ...b, isShift: false, catalogActivity: null, ley: null, isClinical: true, hasPerformance: false, performance: 0,
+          process: /URGENCIA/i.test(b.activity || '') ? 'Urgencia' : 'Hospitalizado', activity: 'Otras Actividades Clínicas' };
+        cuartoTurno.set(prof.name, (cuartoTurno.get(prof.name) || 0) + b.durationMinutes / 60);
+      }
+      if (!b.activity) continue;
       // En Dotación solo con contrato no profesional (ej. técnico): fuera del análisis.
       if (prof.rut && !contratosPorRut.has(prof.rut) && rutsNoProfesionales.has(prof.rut)) {
         excluidosNoProfesionales.add(prof.name);
@@ -286,7 +298,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
       // cuenta el promedio semanal del ciclo.
       const fTurno = !turno && prof.hasTurno && !rotacionDe(prof) ? (factorTurnoPersona.get(persona) ?? 1) : 1;
       if (fTurno < 1) ajustadosTurno.add(`${prof.name} (${Math.round((minJornadaTurno.get(persona) / 60) * 10) / 10} h → ${objetivoTurno(persona)} h)`);
-      else if (!turno && prof.hasTurno && !rotacionDe(prof) && !objetivoTurno(persona)) turnoSinContrato.add(prof.name);
+      else if (!turno && prof.hasTurno && !rotacionDe(prof) && !objetivoTurno(persona) && tipoTurnoPersona(persona) !== 'cuarto') turnoSinContrato.add(prof.name);
       const minutos = b.durationMinutes * fTurno * (turno || b.isShift ? 1 : factorRotacion(rotacionDe(prof), b.day));
       f.minutos += minutos;
       if (b.hasPerformance && b.performance > 0) {
@@ -403,6 +415,8 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     || (a.contrato ? numCorr(a.contrato) : 0) - (b.contrato ? numCorr(b.contrato) : 0)
     || a.f.actividad.localeCompare(b.f.actividad, 'es') || a.f.proceso.localeCompare(b.f.proceso));
 
+  // Mismas filas como objetos: las usa el llenado de la planilla Minsal original (planillaMinsal.js).
+  const filasPorHoja = Object.fromEntries(HOJAS.map((h) => [h.id, []]));
   for (const { f, contrato, minutos, todos, asignado } of piezas) {
     const horas = r2(minutos / 60);
     const horasContrato = contrato ? (contrato.numeroHoras || 0) : 0;
@@ -445,8 +459,12 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
       vacio: '',
       requiereRend: f.requiereRend,
       tipoAct: f.tipoAct,
+      // De dónde sale la fila (no son columnas de la planilla): la proyección por agenda las usa.
+      servicio: f.servicio,
+      nombreAgenda: f.nombre,
     };
     porHoja[f.hoja].push(columnasDeHoja(f.hoja).map((c) => valores[c.key]));
+    filasPorHoja[f.hoja].push(valores);
   }
 
   // 4. Libro Excel.
@@ -474,9 +492,10 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Profesionales sin RUT en la agenda (no cruzan con RRHH)', lista(avisos.sinRut).join('; ') || '—'],
     ['RUT no encontrado en la Dotación cargada', lista(avisos.sinContrato).join('; ') || '—'],
     ['En comisión de servicio (contrato de otro establecimiento; se usan sus horas en comisión como contrato)', lista(enComision).join('; ') || '—'],
-    ['Con turno: jornada semanal ajustada a las horas de su contrato Ley 19.664 (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
+    ['Cuarto turno (Ley 18.834 con sistema de turno en la Dotación): el turno es su jornada; sus bloques de turno se informaron como Otras Actividades Clínicas (Hospitalizado o Urgencia), sin ajuste de residencia', [...cuartoTurno].sort((a, b) => a[0].localeCompare(b[0])).map(([n, h]) => `${n} (${Math.round(h * 10) / 10} h)`).join('; ') || '—'],
+    ['Residencia médica (Ley 19.664 con contrato de turno 15.076 u honorarios de turno): jornada semanal ajustada a las horas de su contrato Ley 19.664 (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
     ['Liberados de guardia (marca de RRHH): su contrato Ley 15.076 se trató como jornada diurna, no como turno', lista(new Set([...contratosPorRut.values()].flat().filter((c) => c.liberadoGuardia && /15\.?076/.test(c.ley || '')).map((c) => c.nombreFuncionario))).join('; ') || '—'],
-    ['Con turno pero sin contrato Ley 19.664 y uno de turno (Ley 15.076 u honorarios de turno) a la vez en la Dotación (o sin RUT): no se ajustó', lista(turnoSinContrato).join('; ') || '—'],
+    ['Con turno pero sin residencia médica (19.664 + 15.076 u honorarios de turno) ni cuarto turno Ley 18.834 en la Dotación (o sin RUT): no se ajustó', lista(turnoSinContrato).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
     ['Actividades sin Id_Actividad ministerial', lista(avisos.sinCodigoAct).join('; ') || '—'],
@@ -497,5 +516,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
   return {
     buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }),
     conteo: { ...Object.fromEntries(HOJAS.map((h) => [h.id, porHoja[h.id].length])) },
+    filas: filasPorHoja,
+    avisos: filasAviso,
   };
 }
