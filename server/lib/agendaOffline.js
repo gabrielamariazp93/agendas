@@ -91,7 +91,7 @@ export async function reemplazarProfesionalesYBloques(tx, agendaId, { profesiona
         id: randomUUID(), agendaId, professionalId: ids.get(b.profesionalId), externalId: b.id,
         day: b.dia, startMinutes: b.inicioMin, durationMinutes: b.duracionMin, process: b.proceso, activity: b.actividad,
         isClinical: b.clinica, hasPerformance: b.tieneRendimiento, performance: b.rendimiento, box: b.box,
-        observations: b.observaciones, isShift: b.esTurno, ley: b.ley, specialty: b.especialidad || null,
+        observations: b.observaciones, sourceActivity: b.actividadOrigen || null, isShift: b.esTurno, ley: b.ley, specialty: b.especialidad || null,
       })),
     });
   }
@@ -148,6 +148,7 @@ export function normalizarTrabajoOffline(archivo, externalId) {
       proceso: b.proceso || null, actividad: b.actividad || null, clinica: b.clinica !== false, tieneRendimiento: !!b.tieneRendimiento,
       rendimiento: b.tieneRendimiento ? Math.max(0, Number(b.rendimiento) || 0) : 0,
       box: b.box ? String(b.box).slice(0, 60) : null, observaciones: b.observaciones ? String(b.observaciones).slice(0, 500) : null,
+      actividadOrigen: b.actividadOrigen ? String(b.actividadOrigen).slice(0, 300) : null,
       esTurno: !!b.esTurno, ley: normalizarLeyBloque(b.ley),
       especialidad: b.especialidad ? String(b.especialidad).slice(0, 200) : null,
     };

@@ -421,6 +421,7 @@ export async function applyAgendaImport(tx, { mode, profession, specialty, profe
         hasPerformance: cat.hasPerformance && b.cupos != null,
         performance: cuposToRendimiento(b.cupos, b.duracionMin),
         box: b.box,
+        sourceActivity: b.actividad,
       };
     });
     if (blocksData.length > 0) {

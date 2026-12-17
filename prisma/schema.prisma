@@ -162,6 +162,9 @@ model AgendaBlock {
   performanceSource String?
   box             String?
   observations    String?
+  // Prestación tal como venía en la planilla importada (antes de llevarla al catálogo). No cambia
+  // al editar el bloque en la plataforma: queda como antecedente de lo que venía originalmente.
+  sourceActivity  String?
   isShift         Boolean            @default(false)
   // Contrato al que se imputa la actividad: "LEY 15.076" (turno) o null = jornada (Ley 19.664 u
   // otra ley de jornada). Define a qué contrato van las horas en RRHH y el resumen ministerial.

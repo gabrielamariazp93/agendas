@@ -59,9 +59,23 @@ export const esCuartoTurno = (c) => !c?.liberadoGuardia && !!c?.sistemaTurno
   && (esLey18834(c?.ley) || /HONORARIO/i.test(c?.ley || ''));
 // Tipo de turno de la persona según sus contratos: 'residencia' (19.664 + contrato de turno),
 // 'cuarto' (Ley 18.834 con sistema de turno) o null.
-export function tipoTurno(contratos = []) {
+// En la Ley 18.834 no hay cruce de contratos como en la 19.664: si un profesional no médico
+// (18.834 u honorarios) programa bloques de turno en su agenda, es cuarto turno aunque la
+// Dotación no tenga marcado "Sistema de Turno" (indicado por la usuaria, 17-12-2026).
+export function tipoTurno(contratos = [], tieneBloquesTurno = false) {
   if (contratos.some((c) => esLey19664(c.ley)) && contratos.some(esContratoDeTurno)) return 'residencia';
   if (contratos.some(esCuartoTurno)) return 'cuarto';
+  if (tieneBloquesTurno && !contratos.some((c) => esLey19664(c.ley) || esLey15076(c.ley))
+    && contratos.some((c) => !c.liberadoGuardia && (esLey18834(c.ley) || /HONORARIO/i.test(c.ley || '')))) return 'cuarto';
   return null;
 }
+// Cuarto turno: la agenda trae una semana con un día de turno (p. ej. 12 h de Kinesiología
+// cerrada: ~3 h de jornada + ~9 h de turno) que representa la proporción de su trabajo en el ciclo.
+// En el reporte esas horas se llevan a las horas de su contrato (44 h) manteniendo la proporción
+// de cada actividad. Horas de contrato: efectivas al centro (numeroHoras), o las contratadas si
+// la Dotación trae 0.
+export const horasContratoCuartoTurno = (contratos = []) => contratos
+  .filter((c) => !esTurno15076(c))
+  .reduce((s, c) => s + ((Number(c.numeroHoras ?? c.horas) || 0) > 0 ? Number(c.numeroHoras ?? c.horas) : (Number(c.horasContrato) || 0)), 0);
+export const factorCuartoTurno = (horasProgramadas, horasContrato) => (horasContrato > 0 && horasProgramadas > 0 ? horasContrato / horasProgramadas : 1);
 export const factorAjusteTurno =(horasJornada, objetivo) => (objetivo > 0 && horasJornada > objetivo ? objetivo / horasJornada : 1);

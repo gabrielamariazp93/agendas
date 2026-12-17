@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList, Cell } from 'recharts';
 import {
-  Bell, FileText, MessageSquare, LayoutGrid, Plus, X, ChevronDown, Pencil,
+  Bell, ArrowRight, FileText, MessageSquare, LayoutGrid, Plus, X, ChevronDown, Pencil,
   CheckCircle2, XCircle, ArrowUpCircle, UploadCloud, Send, Sparkles, Loader2, BarChart3, History, Users, IdCard, DoorOpen, Building2, Download, AlertTriangle, Info, Search, Upload, Calculator, ClipboardList
 } from 'lucide-react';
 import {
@@ -3807,6 +3807,31 @@ function factorRotacion(rot, dia) {
 }
 const esBloqueDeTurno = (b) => b.esTurno || esLey15076(b);
 
+// Prestación que venía en la planilla importada, junto a la final. Si se transformó (otro texto),
+// se marca en ámbar con el antecedente; si es la misma, se muestra atenuada.
+// "Otros Actividades" / "Otras Actividades" es solo escritura: no cuenta como transformación.
+const normPrestacion = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toUpperCase().replace(/^OTROS ACTIVIDADES/, 'OTRAS ACTIVIDADES');
+function CeldaOrigen({ b }) {
+  const origen = b.actividadOrigen;
+  if (!origen) return <td className="px-2.5 py-1.5 text-slate-300 text-[11px]">—</td>;
+  const cambio = normPrestacion(origen) !== normPrestacion(b.actividad);
+  return (
+    <td className="px-2.5 py-1.5 text-[11px] max-w-[220px]">
+      {cambio ? (
+        <span
+          title={`En la planilla venía: "${origen}"\nQuedó como: "${b.actividad || '—'}"${b.proceso ? ` (${b.proceso})` : ''}`}
+          className="inline-flex items-start gap-1 rounded bg-[#FDF3E1] text-[#8A5A14] px-1.5 py-0.5 cursor-help"
+        >
+          <ArrowRight size={11} className="mt-0.5 shrink-0" />
+          <span className="truncate">{origen}</span>
+        </span>
+      ) : (
+        <span className="text-slate-400 truncate block" title="Igual a la planilla">{origen}</span>
+      )}
+    </td>
+  );
+}
+
 // Panel "Tiene turno" de un profesional: quien tiene turno programa una agenda semanal más larga
 // (el turno le bloquea un día distinto cada semana); en el ciclo de 6 semanas su jornada promedia
 // las horas de su contrato Ley 19.664 (22, 11, ...). El reporte ajusta su jornada a esas horas
@@ -3834,12 +3859,15 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
         // de sus horas 19.664.
         const conTurno = contratos.some((c) => c.esTurno);
         const h = conTurno ? contratos.filter((c) => /19\.?664/.test(c.ley || '')).reduce((sum, c) => sum + (Number(c.horas) || 0), 0) : 0;
-        const h18 = !h ? contratos.filter((c) => c.sistemaTurno && !c.liberadoGuardia && (/18\.?834/.test(c.ley || '') || /HONORARIO/i.test(c.ley || ''))).reduce((sum, c) => sum + (Number(c.horas) || 0), 0) : 0;
+        // Ley 18.834 (u honorarios no médicos): sin cruce de contratos; con bloques de turno en la agenda
+        // es cuarto turno aunque la Dotación no marque "Sistema de Turno".
+        const tieneBloquesTurno = bloques.some((b) => b.esTurno);
+        const h18 = !h && !contratos.some((c) => /19\.?664|15\.?076/.test(c.ley || '')) ? contratos.filter((c) => (c.sistemaTurno || tieneBloquesTurno || tiene) && !c.liberadoGuardia && (/18\.?834/.test(c.ley || '') || /HONORARIO/i.test(c.ley || ''))).reduce((sum, c) => sum + (Number(c.horas) || 0), 0) : 0;
         if (!cancelado) { setContrato19664(h); setLiberado(!!p?.liberadoGuardia); setCuarto(h18); }
       })
       .catch(() => { if (!cancelado) setContrato19664(0); });
     return () => { cancelado = true; };
-  }, [tiene, profesional.rut]);
+  }, [tiene, profesional.rut, bloques.some((b) => b.esTurno)]);
   if (!tiene && !puedeEditar) return null;
   const objetivo = contrato19664 || 0;
   const fmt = (h) => (Math.round(h * 10) / 10).toLocaleString('es-CL');
@@ -3866,7 +3894,7 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
     return (
       <div className="mb-2.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
         {casilla}
-        <span>— márcalo si hace turno. Residencia médica (19.664 + 15.076): su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas). Cuarto turno Ley 18.834: no se ajusta; el turno cuenta como horas de su contrato.</span>
+        <span>— márcalo si hace turno. Residencia médica (19.664 + 15.076): su jornada semanal se ajusta en el reporte a las horas de su contrato Ley 19.664 (promedio de 6 semanas). Cuarto turno Ley 18.834: el turno cuenta como jornada y su semana programada (p. ej. 12 h) se lleva a las horas de su contrato con la misma proporción.</span>
       </div>
     );
   }
@@ -3892,7 +3920,7 @@ function TurnoAjustePanel({ profesional, bloques, puedeEditar, onCambiarTurno })
               : liberado
                 ? <span className="text-[#B6522F]">está marcado en RRHH como liberado de guardia (su 15.076 es diurno): no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
               : !objetivo && cuarto > 0
-                ? <>cuarto turno Ley 18.834 (contrato de {fmt(cuarto)} h con sistema de turno): el turno es su jornada, no se aplica el ajuste de residencia médica. Sus bloques de turno (<b>{fmt(bloques.filter((b) => b.esTurno).reduce((sum, b) => sum + b.duracionMin / 60, 0))} h</b>) cuentan como horas programadas, junto a {fmt(horas)} h de otras actividades.</>
+                ? (() => { const hTurno = bloques.filter((b) => b.esTurno).reduce((sum, b) => sum + b.duracionMin / 60, 0); const total = hTurno + horas; return <>cuarto turno Ley 18.834 (contrato de {fmt(cuarto)} h): el turno es su jornada, no se aplica el ajuste de residencia médica. Programa <b>{fmt(total)} h</b>{hTurno > 0 && <> ({fmt(hTurno)} h de turno + {fmt(horas)} h de otras actividades)</>} → en el reporte <b className="text-[#6B5CA5]">{fmt(cuarto)} h/semana</b>, con la misma proporción por actividad.</>; })()
               : !objetivo
                 ? <span className="text-[#B6522F]">no tiene residencia médica (Ley 19.664 con contrato de turno 15.076 u honorarios de turno) ni cuarto turno Ley 18.834 en la Dotación: no se ajusta, se informa tal cual ({fmt(horas)} h).</span>
                 : f < 1
@@ -3960,7 +3988,10 @@ function TablaAgendaProfesional({ onCambiarTurno, puedeEditarEsp = false, onEdit
   const espDe = (b) => b.especialidad || especialidad || '';
   // La columna se ve siempre: cada fila (cupos) dice a qué especialidad corresponde.
   const conEsp = true;
-  const nCols = (soloLectura ? 10 : 11) + (conLey ? 1 : 0) + (conEsp ? 1 : 0);
+  // Columna "En la planilla": prestación tal como venía en la planilla importada (antecedente de
+  // lo que se transformó al llevarla al catálogo). Solo si algún bloque la tiene.
+  const conOrigen = bloques.some((b) => b.actividadOrigen);
+  const nCols = (soloLectura ? 10 : 11) + (conLey ? 1 : 0) + (conEsp ? 1 : 0) + (conOrigen ? 1 : 0);
   const [filtroEsp, setFiltroEsp] = useState('todos');
   const [filtroDia, setFiltroDia] = useState('todos');
   const [filtroProceso, setFiltroProceso] = useState('todos');
@@ -4280,6 +4311,7 @@ function TablaAgendaProfesional({ onCambiarTurno, puedeEditarEsp = false, onEdit
                 <th className="text-left px-2.5 py-2 font-medium">Hora término</th>
                 {conEsp && <th className="text-left px-2.5 py-2 font-medium" title="Especialidad a la que corresponden estos cupos u horas">Especialidad</th>}
                 <th className="text-left px-2.5 py-2 font-medium min-w-[200px]">Prestación</th>
+                {conOrigen && <th className="text-left px-2.5 py-2 font-medium min-w-[160px]" title="Prestación tal como venía en la planilla importada. En ámbar, las que se transformaron al llevarlas al catálogo.">En la planilla</th>}
                 <th className="text-left px-2.5 py-2 font-medium hidden xl:table-cell">Proceso</th>
                 <th className="text-left px-2.5 py-2 font-medium hidden lg:table-cell">Box</th>
                 <th className="text-right px-2.5 py-2 font-medium">Cupos</th>
@@ -4338,6 +4370,7 @@ function TablaAgendaProfesional({ onCambiarTurno, puedeEditarEsp = false, onEdit
                         </td>
                       ) : <td className="px-2.5 py-1.5 text-slate-600 text-[11px] max-w-[180px] truncate" title={espDe(b)}>{b.esTurno ? '—' : espDe(b)}</td>)}
                       <td className="px-2.5 py-1.5 min-w-[200px]" style={{ color: b.proceso ? COLOR_PROCESO[b.proceso] : '#94a3b8' }}>{b.actividad || '—'}</td>
+                      {conOrigen && <CeldaOrigen b={b} />}
                       <td className="px-2.5 py-1.5 text-slate-600 hidden xl:table-cell">{b.proceso || '—'}</td>
                       <td className="px-2.5 py-1.5 text-slate-600 hidden lg:table-cell">{b.box || '—'}</td>
                       <td className="px-2.5 py-1.5 text-right text-slate-600 font-medium">{cupos === null ? 'N/A' : cupos}</td>
@@ -4451,6 +4484,7 @@ function TablaAgendaProfesional({ onCambiarTurno, puedeEditarEsp = false, onEdit
                         ))}
                       </select>
                     </td>
+                    {conOrigen && <CeldaOrigen b={b} />}
                     <td className="px-1 py-1 hidden xl:table-cell">
                       {(() => {
                         const procesosValidos = Array.from(new Set(opciones.filter((o) => o.actividad === b.actividad).map((o) => o.proceso)));

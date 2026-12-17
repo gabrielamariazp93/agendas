@@ -30,7 +30,7 @@ import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js'
 import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato, dispositivoDeFila } from './lib/resumenMinisterial.js';
 import { llenarPlanillaMinsal, deisDePlanilla } from './lib/planillaMinsal.js';
 import { cargarPlantillaResumen, calcularFilasPlanilla, evaluarResumenPlanilla } from './lib/resumenPlanilla.js';
-import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, esContratoDeTurno, marcarLiberados, tipoTurno } from './lib/rotacion.js';
+import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, esContratoDeTurno, marcarLiberados, tipoTurno, horasContratoCuartoTurno, factorCuartoTurno } from './lib/rotacion.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
 import { registrarRutasCostos } from './lib/costos.js';
@@ -1459,7 +1459,7 @@ async function contratosProfesionales(stamp) {
     select: {
       rut: true, dv: true, nombreFuncionario: true, planta: true, cargo: true, unidadDescripcion: true,
       funcionDescripcion: true, correlativo: true, ley: true, numeroHoras: true,
-      fechaInicioContrato: true, fechaTerminoContrato: true, dispositivo: true, sistemaTurno: true, observacion: true,
+      fechaInicioContrato: true, fechaTerminoContrato: true, dispositivo: true, sistemaTurno: true, observacion: true, horasContrato: true,
     },
   }));
   cacheContratos = { stamp, rows };
@@ -1622,12 +1622,16 @@ app.get('/api/hr/summary', async (req, res) => {
     // Con turno: su jornada semanal se ajusta a las horas de su contrato Ley 19.664 (promedio del
     // ciclo de 6 semanas), en proporción. Con rotación detallada ya viene descontado por día.
     // Cuarto turno (Ley 18.834 con sistema de turno): sus bloques de turno son su jornada.
-    const tipo = tipoTurno(contratosRut);
+    // En la Ley 18.834 basta con tener bloques de turno o la marca "Tiene turno" (no hay cruce de contratos).
+    const tipo = tipoTurno(contratosRut, matches.some((p) => (minTurnoBloques.get(p.id) || 0) > 0 || p.hasTurno));
     if (tipo === 'cuarto') {
       matches = matches.map((p) => {
         const extra = minTurnoBloques.get(p.id) || 0;
         return extra ? { ...p, minutosJornada: p.minutosJornada + extra, minutos: p.minutos + extra } : p;
       });
+      // Su semana programada (un día de turno, p. ej. 12 h) se lleva a las horas de su contrato.
+      const fCuarto = factorCuartoTurno(matches.reduce((s, p) => s + p.minutosJornada, 0) / 60, horasContratoCuartoTurno(contratosRut));
+      if (fCuarto !== 1) matches = matches.map((p) => ({ ...p, minutosJornada: p.minutosJornada * fCuarto, minutos: p.minutosJornada * fCuarto + p.minutosTurno }));
     }
     const conAjuste = matches.filter((p) => p.hasTurno && !rotacionDe(p));
     const fTurno = factorAjusteTurno(conAjuste.reduce((s, p) => s + p.minutosJornada, 0) / 60, objetivoAjusteTurno(contratosRut));
@@ -3146,6 +3150,7 @@ app.get('/api/agendas/:externalId/blocks', async (req, res) => {
       fuenteRendimiento: block.performanceSource,
       box: block.box,
       observaciones: block.observations,
+      actividadOrigen: block.sourceActivity ?? null,
       ley: block.ley ?? null,
       especialidad: block.specialty ?? null,
     }))
@@ -3231,6 +3236,7 @@ app.post('/api/agendas/:externalId/blocks', async (req, res) => {
     fuenteRendimiento: block.performanceSource,
     box: block.box,
     observaciones: block.observations,
+    actividadOrigen: block.sourceActivity ?? null,
     ley: block.ley ?? null,
     especialidad: block.specialty ?? null,
   });

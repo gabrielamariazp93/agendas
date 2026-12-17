@@ -12,6 +12,7 @@
 // Si alguna no resuelve, no se guarda nada. La simulación imprime la tabla de equivalencias
 // usada para que se revise antes de aplicar.
 import fs from 'fs';
+import XLSX from 'xlsx';
 import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { parseAgendaWorkbook } from '../server/lib/agendaImport.js';
@@ -33,7 +34,10 @@ const PROFESIONAL = args.includes('--profesional') ? args[args.indexOf('--profes
 // le reemplazan sus bloques (se reconoce por RUT o por apellidos) y el que no está se agrega. El
 // resto de la agenda queda igual (ej. una carpeta que trae solo algunos médicos del servicio).
 const ACTUALIZAR = args.includes('--actualizar');
-const PARCIAL = !!PROFESIONAL || ACTUALIZAR;
+// Solo completa, en las agendas ya cargadas, la prestación original de la planilla de cada bloque
+// (AgendaBlock.sourceActivity), cruzando por profesional + día + hora + duración. No cambia nada más.
+const ORIGEN = args.includes('--origen');
+const PARCIAL = !!PROFESIONAL || ACTUALIZAR || ORIGEN;
 // Busca al profesional de la planilla en la agenda: por RUT, por nombre exacto o porque todas las
 // palabras de su nombre (sin "Dr/Dra") están en el nombre registrado. Debe ser una sola coincidencia.
 function buscarProfesional(actuales, pr) {
@@ -224,6 +228,93 @@ const ARCHIVOS = [
       'VISITA A SALA HOSPITALIZADO': 'Visita a sala Hospitalizado cama básica pediátrica',
     })[normalizeText(texto).replace(/\s+/g, ' ')],
   })),
+  // Infectología 2027 (17-12-2026): médicos sobre infectologiaadulto-2027; enfermeras sobre la
+  // programación de enfermería creada en la plataforma (agenda-afc709c2-dc9). Se cargan con --actualizar.
+  {
+    archivo: 'Infectología/REprogramacion medicos infecto 2026.xlsx',
+    destino: () => 'Infectología Adulto',
+    profesion: () => MEDICO,
+    especialidad: () => null,
+    // Mismo criterio que la agenda vigente (educación individual queda como otras actividades clínicas).
+    renombrar: (texto) => ({ 'ACTIVIDADES ADMINISTRATIVAS': 'Gestión Organizacional (Administrativo/ Jefatura)' })[normalizeText(texto).trim()],
+  },
+  ...[
+    'AGENDA FZULETA (1).xlsx',
+    'Agenda Vescobar 2027.xlsx',
+    'Agenda catalina Fuentes.xlsx',
+    'EU Nicole Catellon.xlsx',
+    'Eu Madelaine Viveros 2027.xlsx',
+  ].map((archivo) => ({
+    archivo: `Infectología/${archivo}`,
+    destino: () => 'Infectología Adulto',
+    programa: 'ENFERMERIA',
+    externalId: 'agenda-afc709c2-dc9',
+    profesion: () => ENFERMERO,
+    especialidad: () => null,
+    completar: (pr) => {
+      // La planilla de Catalina Fuentes trae el nombre y el RUT intercambiados.
+      if (/FUENTES/.test(archivo) && !pr.rut) return { ...pr, nombre: 'Catalina Fuentes Pizarro', rut: /^[0-9.]+-[0-9kK]$/.test(String(pr.nombre).trim()) ? String(pr.nombre).trim() : null };
+      return pr;
+    },
+    renombrar: (texto) => ({
+      'ABREVIADAS': 'Consulta Abreviada no Médica',
+      'CONSULTAS ABREVIADAS': 'Consulta Abreviada no Médica',
+      'CONSULTA ABREVIADA HEPATITIS': 'Consulta Abreviada no Médica',
+      'GESTION DE CASO': 'Gestión de Casos',
+      'COMITE': 'Comité clínico',
+      'REUNION CLINICA': R('Comité clínico'),
+      'PRETEST': R('Consejeria en salud'),
+      'POST TEST': R('Consejeria en salud'),
+      'OTRAS ACTIVIDAD NO CLINICAS': 'OANC Actividades administrativas',
+      'OTRAS ACTIVIDDAES NO CLINICAS': 'OANC Actividades administrativas',
+      'ACTIVIDADES NO CLINICAS': 'OANC Actividades administrativas',
+      'VISITA A SALA HOSPITALIZADO': R('Otras Actividades Clínicas'),
+      'INTERCONSULTA A SALA O ACTIVIDAD ENLACE': 'Atención de enlace o interconsulta a sala',
+    })[normalizeText(texto).replace(/\s+/g, ' ').trim()],
+  })),
+  // Psicólogos de Infectología y Valerie Rigoleti: van al mismo equipo de enfermería (decisión del
+  // referente, 17-12-2026). Rigoleti no trae RUT ni profesión (no está en RRHH): se registra como
+  // enfermera; se usa su hoja " Valerie Final." (la hoja "Valerie" es la versión anterior).
+  ...['agenda Valerie rigoleti.xlsx', 'patricio espejo psicologo.xlsx'].map((archivo) => ({
+    archivo: `Infectología/${archivo}`,
+    destino: () => 'Infectología Adulto',
+    programa: 'ENFERMERIA',
+    externalId: 'agenda-afc709c2-dc9',
+    // Valerie Rigoleti es químico farmacéutico (confirmado por el referente, 17-12-2026).
+    profesion: (pr) => (/PSICOLOG/.test(normalizeText(pr.especialidad)) ? 'Psicólogo(a) Clínica' : /RIGOLET/.test(normalizeText(pr.nombre)) ? 'Químico(a)-Farmacéutico(a)' : ENFERMERO),
+    // En la agenda quedó con su nombre de RRHH (vinculada por el referente).
+    completar: (pr) => (/RIGOLET/.test(normalizeText(pr.nombre)) ? { ...pr, nombre: 'RIGOLETTI HERNÁNDEZ VALERIE STEFANY' } : pr),
+    especialidad: () => null,
+    excluir: (pr) => pr.sheet.trim() === 'Valerie',
+    // Químico farmacéutico: su catálogo es de atención farmacéutica; las consultas de la planilla
+    // se llevan a la actividad farmacéutica equivalente (criterio, para revisión).
+    renombrar: (texto, profesion) => (profesion === 'Químico(a)-Farmacéutico(a)' ? {
+      'CONSULTA NUEVA PRESENCIAL': R('atención farmacéutica - revisión de la medicación'),
+      'CONSULTA CONTROL PRESENCIAL': R('atención farmacéutica - seguimiento farmacoterapéutico'),
+      'CONSULTA ABREVIADA': R('atención farmacéutica - seguimiento farmacoterapéutico'),
+      'EDUCACION INDIVIDUAL': R('atención farmacéutica - educación farmacoterapeutica'),
+      'INTERCONSULTA A SALA O ACTIVIDAD ENLACE': R('atención farmacéutica - revisión de la medicación C.'),
+      'COMITE CLINICO': 'comité de farmacia y terapéutica asistencial y otros comités - asistencia a reuniones',
+      'REUNION CLINICA': { actividad: 'Reunión Clínica', proceso: 'Farmacia' },
+      'ACTIVIDADES ADMINISTRATIVAS': 'OANC Actividades administrativas',
+    } : {
+      'CONSULTA ABREVIADA': 'Consulta Abreviada no Médica',
+      'ACTIVIDAD ADMINISTRATIVA': 'OANC Actividades administrativas',
+      'ACTIVIDADES ADMINISTRATIVAS': 'OANC Actividades administrativas',
+      'ACTIVIDADES NO CLINICAS': 'Otras Actividades No Clínicas',
+      'CONSULTA NUEVA PRESENCIAL': 'Consulta Nueva Presencial (ESPECIALIDADES)',
+      'CONSULTA CONTROL PRESENCIAL': 'Consulta Control  Presencial (ESPECIALIDADES)',
+      'PSICOTERAPIA INDIVIDUAL (INCLUYE PRESENCIAL Y REMOTO)': { actividad: 'Psicoterapia Individual (SM) (incluye presencial y remoto)', proceso: 'Ambulatorio' },
+      'INTERVENCION PSICOSOCIAL GRUPAL (SM) (INCLUYE PRESENCIAL Y REMOTO)': 'Intervención Psicosocial Grupal (SM)(incluye presencial y remoto)',
+      'TELEMEDICINA: TELECONSULTA CONTROL': 'Teleconsulta Control Salud Mental',
+      // Sin equivalente exacto en el catálogo de psicólogo: criterio, para revisión.
+      'TELEMEDICINA: TELECONSULTA NUEVA': R('Teleconsulta Control Salud Mental'),
+      'CONTACTO TELEFONICO: CONSULTA CONTROL': R('Teleconsulta Control Salud Mental'),
+      'CONTACTO TELEFONICO: CONSULTORIA A ESTABLECIMIENTO': R('Teleconsultoria Salud Mental'),
+      'EDUCACION': R('Otras Actividades Clínicas'),
+      'REUNION DE EQUIPO': R('Reunión Clínica'),
+    })[normalizeText(texto).replace(/\s+/g, ' ').trim()],
+  })),
   // Programación de enfermería de Cardiología (CDT): agenda propia, separada de la médica.
   {
     archivo: 'Cardiología Ad/AGENDA ENFERMEROS CARDIOLOGÍA CDT.xlsx',
@@ -255,6 +346,11 @@ const ARCHIVOS = [
     'AGENDAS 2026 KLGOS JEFATURA Y COORDINADORES.xlsx',
   ].map((archivo) => ({
     archivo: `Kinesología/${archivo}`,
+    // Atención cerrada (17-12-2026, indicado por la usuaria): las 12 h de quien hace turno son un
+    // turno completo de atención cerrada. "Turno" es la actividad clínica del kine (Otras
+    // Actividades Clínicas, Hospitalizado) y el resto de sus bloques va en Hospitalizado; quedan
+    // marcados "Tiene turno" (cuarto turno: el reporte lleva su semana a las horas de contrato).
+    ...(/CERRADA/.test(archivo) ? { turnoCerrado: true } : {}),
     destino: () => 'Kinesiología',
     servicioNuevo: { specialtyCatalog: 'No Aplica', base: 'kinesiologia' },
     profesion: () => 'Kinesiólogo(a)',
@@ -569,9 +665,22 @@ const rendimiento = (cupos, min) => (!cupos || !min ? 0 : Math.round((cupos / (m
 // ---- 1. Leer planillas y agrupar profesionales por servicio destino ----
 const porServicio = new Map(); // servicio -> [{ pr, profesion, especialidad }]
 const serviciosNuevos = new Map(); // servicio -> { specialtyCatalog, base } (se crea si no existe)
+const externalIdFijo = new Map(); // servicio -> externalId de una agenda creada en la plataforma
 const omitidas = [];
 for (const cfg of ARCHIVOS.filter((c) => !SOLO || c.archivo.toLowerCase().includes(SOLO.toLowerCase()))) {
-  const parsed = parseAgendaWorkbook(fs.readFileSync(path.join(CARPETA, cfg.archivo)));
+  if (ORIGEN && !fs.existsSync(path.join(CARPETA, cfg.archivo))) { console.log(`  (no está en la carpeta) ${cfg.archivo}`); continue; }
+  let buf = fs.readFileSync(path.join(CARPETA, cfg.archivo));
+  // Planillas de una sola hoja "Hoja1" (formato simple por profesional): el lector la excluye por
+  // nombre, así que se renombra con el nombre del archivo.
+  {
+    const wb = XLSX.read(buf);
+    if (wb.SheetNames.length === 1 && wb.SheetNames[0] === 'Hoja1') {
+      const nuevo = path.basename(cfg.archivo, '.xlsx').slice(0, 30);
+      wb.Sheets[nuevo] = wb.Sheets.Hoja1; delete wb.Sheets.Hoja1; wb.SheetNames[0] = nuevo;
+      buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    }
+  }
+  const parsed = parseAgendaWorkbook(buf);
   for (const o of parsed.omitidas) if (!/^\d+$/.test(o.sheet.trim()) && !/referencia/.test(o.motivo)) omitidas.push(`${cfg.archivo} › ${o.sheet}: ${o.motivo}`);
   for (const prOriginal of parsed.profesionales) {
     const pr = cfg.completar ? cfg.completar(prOriginal) : prOriginal;
@@ -579,7 +688,17 @@ for (const cfg of ARCHIVOS.filter((c) => !SOLO || c.archivo.toLowerCase().includ
     if (PROFESIONAL && !normalizeText(pr.nombre).includes(normalizeText(PROFESIONAL))) continue;
     const servicio = cfg.programa && cfg.programa !== 'MEDICA' ? `${cfg.destino(pr)}#${cfg.programa}` : cfg.destino(pr);
     if (!porServicio.has(servicio)) porServicio.set(servicio, []);
-    porServicio.get(servicio).push({ pr, profesion: cfg.profesion(pr), especialidad: cfg.especialidad(pr), archivo: cfg.archivo, renombrar: cfg.renombrar });
+    // Atención cerrada con turno: todo a Hospitalizado y el turno como Otras Actividades Clínicas.
+    const conTurno = cfg.turnoCerrado && pr.bloques.some((b) => /^TURNO/.test(normalizeText(b.actividad)));
+    const renombrar = conTurno
+      ? (texto, profesion) => {
+          if (/^TURNO/.test(normalizeText(texto))) return { actividad: 'Otras Actividades Clínicas', proceso: 'Hospitalizado' };
+          const r = cfg.renombrar?.(texto, profesion);
+          return { ...(typeof r === 'object' && r ? r : { actividad: r || equivalencia(texto, profesion, 'Kinesiología')?.actividad || texto }), proceso: 'Hospitalizado' };
+        }
+      : cfg.renombrar;
+    porServicio.get(servicio).push({ pr, profesion: cfg.profesion(pr), especialidad: cfg.especialidad(pr), archivo: cfg.archivo, renombrar, hasTurno: conTurno });
+    if (cfg.externalId) externalIdFijo.set(servicio, cfg.externalId);
     if (cfg.servicioNuevo) serviciosNuevos.set(servicio, cfg.servicioNuevo);
   }
 }
@@ -605,12 +724,12 @@ for (const [claveServicio, profs] of porServicio) {
     : null;
   const base = (agenda2026?.externalId || nuevo?.base || servicioNombre).replace(/-20\d\d$/, '');
   const SUFIJO_PROGRAMA = { ENFERMERIA: 'enfermeria', TECNOLOGIA_MEDICA: 'tm' };
-  const externalId = SUFIJO_PROGRAMA[programa] ? `${base}-${SUFIJO_PROGRAMA[programa]}-${PERIODO}` : `${base}-${PERIODO}`;
+  const externalId = externalIdFijo.get(claveServicio) ?? (SUFIJO_PROGRAMA[programa] ? `${base}-${SUFIJO_PROGRAMA[programa]}-${PERIODO}` : `${base}-${PERIODO}`);
   const existe = await retry(() => prisma.agenda.findUnique({ where: { externalId }, include: { _count: { select: { audits: { where: { NOT: { userName: 'DDI (importación)' } } } } } } }), 'existe');
   if (PARCIAL && !existe) { errores.push(`${PROFESIONAL ? '--profesional' : '--actualizar'} requiere que exista la agenda ${externalId}.`); continue; }
   if (PROFESIONAL) {
     if (profs.length !== 1) { errores.push(`--profesional "${PROFESIONAL}" coincide con ${profs.length} hojas: ${profs.map((x) => x.pr.nombre).join(', ') || 'ninguna'}.`); continue; }
-  } else if (existe && !REEMPLAZAR && !ACTUALIZAR) { errores.push(`Ya existe la agenda ${externalId} — no se duplica (usa --reemplazar para recrearla o --actualizar para cargar solo los profesionales de la planilla).`); continue; }
+  } else if (existe && !REEMPLAZAR && !ACTUALIZAR && !ORIGEN) { errores.push(`Ya existe la agenda ${externalId} — no se duplica (usa --reemplazar para recrearla o --actualizar para cargar solo los profesionales de la planilla).`); continue; }
   if (!PARCIAL && existe && existe._count.audits > 0) { errores.push(`La agenda ${externalId} ya fue editada en la plataforma (${existe._count.audits} cambios) — no se reemplaza.`); continue; }
   if (ACTUALIZAR) {
     // Vista previa de a quién se reconoce en la agenda y a quién se agrega.
@@ -629,7 +748,7 @@ for (const [claveServicio, profs] of porServicio) {
   }
 
   const profesionales = [];
-  for (const { pr, profesion, especialidad, renombrar, archivo } of profs) {
+  for (const { pr, profesion, especialidad, renombrar, archivo, hasTurno } of profs) {
     if (!profesion) { errores.push(`${servicioNombre} › ${pr.nombre}: profesión desconocida`); continue; }
     const esp = especialidad || servicio.specialtyCatalog;
     const candidatos = catalogo.filter((c) => c.profession === profesion && (c.specialty === esp || c.specialty === 'No Aplica'));
@@ -664,12 +783,38 @@ for (const [claveServicio, profs] of porServicio) {
         u.n++; u.servicios.add(servicioNombre); usadas.set(key, u);
       }
       bloques.push(eq?.turno
-        ? { day: b.dia, startMinutes: b.inicioMin, durationMinutes: b.duracionMin, process: null, activity: eq.etiqueta, isShift: true, isClinical: true, hasPerformance: false, performance: 0, box: b.box, observations: `Planilla: ${b.actividad}` }
-        : { day: b.dia, startMinutes: b.inicioMin, durationMinutes: b.duracionMin, process: cat.process, activity: cat.activity, catalogActivityId: cat.id, isShift: false, isClinical: cat.isClinical, hasPerformance: cat.hasPerformance && b.cupos != null, performance: rendimiento(b.cupos, b.duracionMin), box: b.box, ...(renombre && normalizeText(renombre) !== normalizeText(b.actividad) && rn?.revisar ? { observations: `Planilla: ${b.actividad}` } : {}) });
+        ? { day: b.dia, startMinutes: b.inicioMin, durationMinutes: b.duracionMin, sourceActivity: String(b.actividad).trim(), process: null, activity: eq.etiqueta, isShift: true, isClinical: true, hasPerformance: false, performance: 0, box: b.box, observations: `Planilla: ${b.actividad}` }
+        : { day: b.dia, startMinutes: b.inicioMin, durationMinutes: b.duracionMin, sourceActivity: String(b.actividad).trim(), process: cat.process, activity: cat.activity, catalogActivityId: cat.id, isShift: false, isClinical: cat.isClinical, hasPerformance: cat.hasPerformance && b.cupos != null, performance: rendimiento(b.cupos, b.duracionMin), box: b.box, ...(renombre && normalizeText(renombre) !== normalizeText(b.actividad) && rn?.revisar ? { observations: `Planilla: ${b.actividad}` } : {}) });
     }
-    profesionales.push({ pr, profesion, especialidad, bloques, archivo });
+    profesionales.push({ pr, profesion, especialidad, bloques, archivo, hasTurno });
   }
   plan.push({ servicio, programa, agenda2026: programa === 'MEDICA' ? agenda2026 : null, externalId, profesionales, reemplazaId: existe?.id ?? null, parcial: PARCIAL ? existe : null });
+}
+
+if (ORIGEN) {
+  let total = 0;
+  for (const p of plan.filter((x) => x.parcial)) {
+    const actuales = await retry(() => prisma.agendaProfessional.findMany({ where: { agendaId: p.parcial.id } }), 'profesionales');
+    const fila = { pid: [], day: [], st: [], du: [], src: [] };
+    for (const x of p.profesionales) {
+      const prof = buscarProfesional(actuales, x.pr);
+      if (!prof) { console.log(`  ${p.externalId} › ${x.pr.nombre}: no está en la agenda`); continue; }
+      for (const b of x.pr.bloques) {
+        fila.pid.push(prof.id); fila.day.push(b.dia); fila.st.push(b.inicioMin); fila.du.push(b.duracionMin); fila.src.push(String(b.actividad).trim());
+      }
+    }
+    if (!fila.pid.length) continue;
+    const n = await retry(() => prisma.$executeRawUnsafe(
+      `UPDATE "AgendaBlock" b SET "sourceActivity" = v.src
+         FROM (SELECT unnest($1::text[]) pid, unnest($2::text[]) dia, unnest($3::int[]) st, unnest($4::int[]) du, unnest($5::text[]) src) v
+        WHERE b."professionalId" = v.pid AND b.day = v.dia AND b."startMinutes" = v.st AND b."durationMinutes" = v.du AND b."sourceActivity" IS NULL`,
+      fila.pid, fila.day, fila.st, fila.du, fila.src), 'origen');
+    total += n;
+    console.log(`  ✔ ${p.externalId}: ${n} bloques con prestación original (de ${fila.pid.length} en la planilla)`);
+  }
+  console.log(`\nORIGEN: ${total} bloques completados.`);
+  await prisma.$disconnect();
+  process.exit();
 }
 
 // ---- 3. Informe ----
@@ -720,13 +865,14 @@ await retry(() => prisma.$transaction(async (tx) => {
               agendaId: agenda.id,
               externalId: `${p.externalId}-${rutDigits ? x.pr.rut.replace(/[^0-9kK]/g, '') : x.pr.sheet.replace(/\W+/g, '')}`,
               name: x.pr.nombre, type: x.profesion, professionCatalog: x.profesion, rut: rutDigits,
-              specialtyCatalog: x.especialidad, sortOrder: actuales.reduce((m, a) => Math.max(m, a.sortOrder), -1) + 1,
+              specialtyCatalog: x.especialidad, sortOrder: actuales.reduce((m, a) => Math.max(m, a.sortOrder), -1) + 1, hasTurno: !!x.hasTurno,
             },
           });
           nuevo = true;
         }
         if (!prof) throw new Error(`${x.pr.nombre} no está en la agenda ${p.externalId}.`);
         if (!nuevo && rutDigits && !prof.rut) await tx.agendaProfessional.update({ where: { id: prof.id }, data: { rut: rutDigits } });
+        if (x.hasTurno && !prof.hasTurno) await tx.agendaProfessional.update({ where: { id: prof.id }, data: { hasTurno: true } });
         const borrados = await tx.agendaBlock.deleteMany({ where: { professionalId: prof.id } });
         if (x.bloques.length) await tx.agendaBlock.createMany({ data: x.bloques.map((b) => ({ ...b, agendaId: agenda.id, professionalId: prof.id })) });
         const todos = await tx.agendaBlock.findMany({ where: { agendaId: agenda.id } });
@@ -795,6 +941,7 @@ await retry(() => prisma.$transaction(async (tx) => {
           rut: rutDigits ? rutDigits.slice(0, -1) : null,
           specialtyCatalog: x.especialidad,
           sortOrder: i,
+          hasTurno: !!x.hasTurno,
         },
       });
       if (x.bloques.length) await tx.agendaBlock.createMany({ data: x.bloques.map((b) => ({ ...b, agendaId: agenda.id, professionalId: prof.id })) });
