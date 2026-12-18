@@ -1,0 +1,51 @@
+{
+  "_nota": "Estándar de programación de los contratos Ley 15.076 (turno) según la unidad del contrato en la Dotación. Definido por el referente de programación (18-12-2026) para un contrato de 28 h; se aplica en proporción a las horas de cada contrato. Especialidad '*' = la especialidad del médico en su agenda Ley 19.664 (Obstetricia: Ginecología u Obstetricia).",
+  "unidades": [
+    { "unidad": "U. URGENCIA PEDIATRICA", "especialidad": "PEDIATRÍA", "actividades": [
+      { "proceso": "Urgencia", "actividad": "Atención de Servicio de Urgencia C4-C5", "horas": 25.5 },
+      { "proceso": "Urgencia", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "U. URGENCIA ADULTOS", "especialidad": "MEDICINA DE URGENCIA", "actividades": [
+      { "proceso": "Urgencia", "actividad": "Atención de Servicio de Urgencia C4-C5", "horas": 25.5 },
+      { "proceso": "Urgencia", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "U. PABELLON Y RECUP. CENTRAL", "especialidad": "ANESTESIOLOGÍA", "actividades": [
+      { "proceso": "Urgencia", "actividad": "Pabellon Cirugía Urgencia", "horas": 28 } ] },
+    { "unidad": "U. CARDIOLOGIA", "especialidad": "CARDIOLOGÍA ADULTO", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "SERV. CLIN. CIRUGIA INFANTIL", "especialidad": "CIRUGÍA PEDIÁTRICA", "actividades": [
+      { "proceso": "Urgencia", "actividad": "Pabellon Cirugía Urgencia", "horas": 10 },
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media Adulto", "horas": 15.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "SERV. CLIN. CIRUGIA", "especialidad": "CIRUGÍA GENERAL ADULTO", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades Clínicas", "horas": 10 },
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media Adulto", "horas": 15.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "SERV. CLIN. OBSTETRICIA", "especialidad": "*", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "SERV. CLIN. MEDICINA INT. 1", "especialidad": "MEDICINA INTERNA", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "SERV. CLIN. MEDICINA INT.", "especialidad": "MEDICINA INTERNA", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "UPC CORONARIA", "especialidad": "CARDIOLOGÍA ADULTO", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama UCI Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "U.PACIENTES CRITICOS ADULTOS", "especialidad": "MEDICINA INTERNA", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama UCI Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "HEMATOLOGIA INTENSIVA", "especialidad": "HEMATOLOGÍA ADULTO", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama UTI Adulto", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "UTI PEDIATRICA", "especialidad": "PEDIATRÍA", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama UTI pediátrica", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "UPC NEONATAL", "especialidad": "NEONATOLOGÍA", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama UCI Neo", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] },
+    { "unidad": "SERV. CLIN. PEDIATRIA", "especialidad": "PEDIATRÍA", "actividades": [
+      { "proceso": "Hospitalizado", "actividad": "Atención en sala cama media pediátrica", "horas": 25.5 },
+      { "proceso": "Hospitalizado", "actividad": "Otras Actividades No Clínicas", "horas": 2.5 } ] }
+  ]
+}

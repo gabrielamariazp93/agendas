@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import * as XLSX from 'xlsx';
 import { normalizeText } from './hr.js';
+import { estandarDeUnidad } from './estandarTurno.js';
 
 // Resumen de programación en formato ministerial: una fila por profesional × proceso × especialidad
 // × actividad, con las horas semanales programadas y el cruce contra el contrato de RRHH (Dotación).
@@ -379,6 +380,44 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     marcadosIncluidos.push(`${todos[0].nombreFuncionario} — ${t.etiqueta} (${d.cargo}): ${r1(gestion)} h como "${actividad}"`);
   }
 
+  // 1c. Turno Ley 15.076: estándar por unidad de la Dotación, igual para todos los médicos de la
+  // unidad y en proporción a las horas de cada contrato. Reemplaza lo que vengan marcando las
+  // agendas como 15.076. Obstetricia ('*'): la especialidad del médico en su agenda Ley 19.664.
+  const estandar15076 = [];
+  const sinEstandar15076 = new Set();
+  for (const [rut, cs] of contratosPorRut) {
+    const turnos = cs.filter((c) => esTurno15076(c) && (c.numeroHoras || 0) > 0);
+    if (!turnos.length) continue;
+    const persona = `rut:${rut}`;
+    const conEstandar = turnos.filter((c) => estandarDeUnidad(c.unidadDescripcion));
+    for (const c of turnos) if (!conEstandar.includes(c)) sinEstandar15076.add(`${c.nombreFuncionario} — ${c.unidadDescripcion || 'sin unidad'} (${c.numeroHoras} h)`);
+    if (!conEstandar.length) continue;
+    const propias = [...filas.values()].filter((f) => f.persona === persona && f.hoja === 'medicos');
+    for (const [k, f] of filas) if (f.persona === persona && f.hoja === 'medicos' && f.turno) filas.delete(k);
+    // Especialidad de su agenda de jornada (la con más horas), para las unidades con '*'.
+    const minPorEsp = new Map();
+    for (const f of propias) if (!f.turno && f.especialidad !== 'No Aplica') minPorEsp.set(f.especialidad, (minPorEsp.get(f.especialidad) || 0) + f.minutos);
+    const espAgenda = [...minPorEsp].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    for (const c of conEstandar) {
+      const est = estandarDeUnidad(c.unidadDescripcion);
+      const especialidad = est.especialidad === '*' ? (espAgenda || 'OBSTETRICIA') : est.especialidad;
+      const totalMin = Math.round(c.numeroHoras * 60);
+      let usados = 0;
+      est.actividades.forEach((a, n) => {
+        const minutos = n === est.actividades.length - 1 ? totalMin - usados : Math.round((totalMin * a.horas) / est.total);
+        usados += minutos;
+        const noClinica = /NO CLINICAS/.test(normalizeText(a.actividad));
+        filas.set(`medicos|${persona}|T15076|${claveContrato(c)}|${a.proceso}|${normalizeText(a.actividad)}`, {
+          hoja: 'medicos', persona, servicio: `Turno 15.076: ${c.unidadDescripcion}`, dispositivo: c.dispositivo || 'HOSPITAL', rut,
+          nombre: c.nombreFuncionario, tipo: propias[0]?.tipo || 'Médico Cirujano', proceso: a.proceso, especialidad,
+          actividad: a.actividad, turno: true, contratoClave: claveContrato(c), minutos, minRend: 0, sumaRend: 0,
+          requiereRend: 'NR', tipoAct: noClinica ? 'NC' : 'C',
+        });
+      });
+      estandar15076.push(`${c.nombreFuncionario} — ${c.unidadDescripcion} (${c.numeroHoras} h, ${especialidad}${est.especialidad === '*' && !espAgenda ? ' — sin agenda Ley 19.664' : ''})`);
+    }
+  }
+
   // 2-3. Armar filas de cada hoja.
   const porHoja = Object.fromEntries(HOJAS.map((h) => [h.id, []]));
   const avisos = { sinRut: new Set(), sinContrato: new Set(), variosContratos: new Set(), sinCodigoEsp: new Set(), sinCodigoAct: new Set(), sinCodigoProf: new Set() };
@@ -536,6 +575,8 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Cuarto turno sin contrato en la Dotación (o sin RUT): se informó tal cual, sin llevar a las horas de contrato', lista(cuartoSinContrato).join('; ') || '—'],
     ['Residencia médica (Ley 19.664 con contrato de turno 15.076 u honorarios de turno): jornada semanal ajustada a las horas de su contrato Ley 19.664 (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
     ['Liberados de guardia (marca de RRHH): su contrato Ley 15.076 se trató como jornada diurna, no como turno', lista(new Set([...contratosPorRut.values()].flat().filter((c) => c.liberadoGuardia && /15\.?076/.test(c.ley || '')).map((c) => c.nombreFuncionario))).join('; ') || '—'],
+    ['Turno Ley 15.076: estándar de la unidad (igual para todos los médicos de la unidad, en proporción a las horas del contrato; Obstetricia con la especialidad de su agenda Ley 19.664)', lista(estandar15076).join('; ') || '—'],
+    ['Turno Ley 15.076 en una unidad sin estándar definido: no se programó', lista(sinEstandar15076).join('; ') || '—'],
     ['Con turno pero sin residencia médica (19.664 + 15.076 u honorarios de turno) ni cuarto turno Ley 18.834 en la Dotación (o sin RUT): no se ajustó', lista(turnoSinContrato).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
     ['Especialidades sin ID ministerial', lista(avisos.sinCodigoEsp).join('; ') || '—'],
