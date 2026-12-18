@@ -401,10 +401,10 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     for (const c of conEstandar) {
       const est = estandarDeUnidad(c.unidadDescripcion);
       const especialidad = est.especialidad === '*' ? (espAgenda || 'OBSTETRICIA') : est.especialidad;
-      const totalMin = Math.round(c.numeroHoras * 60);
+      const totalMin = c.numeroHoras * 60; // filas en centésimas de hora: suman exacto el contrato
       let usados = 0;
       est.actividades.forEach((a, n) => {
-        const minutos = n === est.actividades.length - 1 ? totalMin - usados : Math.round((totalMin * a.horas) / est.total);
+        const minutos = n === est.actividades.length - 1 ? totalMin - usados : (Math.round((c.numeroHoras * 100 * a.horas) / est.total) / 100) * 60;
         usados += minutos;
         const noClinica = /NO CLINICAS/.test(normalizeText(a.actividad));
         filas.set(`medicos|${persona}|T15076|${claveContrato(c)}|${a.proceso}|${normalizeText(a.actividad)}`, {
@@ -576,6 +576,7 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Residencia médica (Ley 19.664 con contrato de turno 15.076 u honorarios de turno): jornada semanal ajustada a las horas de su contrato Ley 19.664 (promedio de 6 semanas, misma proporción por actividad)', lista(ajustadosTurno).join('; ') || '—'],
     ['Liberados de guardia (marca de RRHH): su contrato Ley 15.076 se trató como jornada diurna, no como turno', lista(new Set([...contratosPorRut.values()].flat().filter((c) => c.liberadoGuardia && /15\.?076/.test(c.ley || '')).map((c) => c.nombreFuncionario))).join('; ') || '—'],
     ['Turno Ley 15.076: estándar de la unidad (igual para todos los médicos de la unidad, en proporción a las horas del contrato; Obstetricia con la especialidad de su agenda Ley 19.664)', lista(estandar15076).join('; ') || '—'],
+    ['Turno Ley 15.076 en urgencia (adultos, pediátrica y residencia de urgencia obstétrica): horas de atención (25,5 de 28 h) repartidas entre categorías según la producción histórica (REM A08, sección B)', (() => { const e = estandarDeUnidad('U. URGENCIA ADULTOS'); return e ? e.actividades.map((a) => `${a.actividad}: ${r2(a.horas)} h`).join('; ') + ' (por contrato de 28 h)' : '—'; })()],
     ['Turno Ley 15.076 en una unidad sin estándar definido: no se programó', lista(sinEstandar15076).join('; ') || '—'],
     ['Con turno pero sin residencia médica (19.664 + 15.076 u honorarios de turno) ni cuarto turno Ley 18.834 en la Dotación (o sin RUT): no se ajustó', lista(turnoSinContrato).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],
