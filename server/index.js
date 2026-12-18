@@ -30,7 +30,7 @@ import { normalizeRut, normalizeText, parseDotacionWorkbook } from './lib/hr.js'
 import { construirResumenMinisterial, PLANTAS_PROFESIONALES, DISPOSITIVOS, DISPOSITIVO_IDS, TIPOS_SIN_AGENDA, tokensNombre, coincideNombre, claveContrato, dispositivoDeFila } from './lib/resumenMinisterial.js';
 import { llenarPlanillaMinsal, deisDePlanilla } from './lib/planillaMinsal.js';
 import { cargarPlantillaResumen, calcularFilasPlanilla, evaluarResumenPlanilla } from './lib/resumenPlanilla.js';
-import { estandarDeUnidad } from './lib/estandarTurno.js';
+import { estandarDeUnidad, estandarEnfermeriaDeUnidad, esContratoEnfermeria } from './lib/estandarTurno.js';
 import { normalizarRotacion, rotacionDe, factorRotacion, factorAjusteTurno, horasContrato19664, objetivoAjusteTurno, esTurno15076, esContratoDeTurno, marcarLiberados, tipoTurno, horasContratoCuartoTurno, factorCuartoTurno } from './lib/rotacion.js';
 import { parsePabellonWorkbook, resolveServiciosDesdeTexto } from './lib/pabellon.js';
 import { applyAgendaImport, parseAgendaWorkbook, validateAgendaImport } from './lib/agendaImport.js';
@@ -1686,7 +1686,9 @@ app.get('/api/hr/summary', async (req, res) => {
       const horasContratadas = c.numeroHoras || 0;
       // Turno 15.076 con estándar de su unidad: queda programado entero con ese estándar.
       const estandar = turno ? estandarDeUnidad(c.unidadDescripcion) : null;
-      const horasProgramadas = estandar ? horasContratadas : (asignado.get(c) || 0);
+      // Enfermería sin programación en agendas, en una unidad con estándar: queda programada con él.
+      const estandarEnf = !turno && esContratoEnfermeria(c) && (c.numeroHoras || 0) > 0 && matches.every((p) => !p.minutos) ? estandarEnfermeriaDeUnidad(c.unidadDescripcion) : null;
+      const horasProgramadas = estandar || estandarEnf ? horasContratadas : (asignado.get(c) || 0);
       // Marcado (directivo, área no clínica o de gestión clínica): lo que el contrato de jornada
       // tenga sin agendar va a la actividad de su marca.
       const horasGestion = dir && !turno ? Math.max(0, horasContratadas - horasProgramadas) : 0;
@@ -1716,6 +1718,7 @@ app.get('/api/hr/summary', async (req, res) => {
         observacion: c.observacion || '',
         es15076: /15\.?076/.test(c.ley || ''),
         contratoTurno: turno,
+        estandarEnfermeria: estandarEnf ? estandarEnf.perfil : null,
         estandarTurno: estandar ? (estandar.especialidad === '*' ? 'Especialidad de su agenda Ley 19.664' : estandar.especialidad) : null,
         horasTurno: turno ? r1(c.numeroHoras || 0) : 0,
         horasContratadas: r1(horasContratadas),

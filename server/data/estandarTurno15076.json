@@ -275,6 +275,8 @@
         "C4",
         "C5"
       ]
-    }
+    },
+    "diasDisponiblesTurno": 333,
+    "_notaRendimiento": "Rendimiento por hora de cada categoría = producción anual (ene-nov llevado a 12 meses, sin categorización prorrateada) / (horas semanales del estándar en esa categoría, sumadas en todas las residencias de urgencia × días disponibles / 7). La planilla Minsal proyecta con sistema de turno: (horas/7) × rendimiento × días disponibles; 333 = mediana de días disponibles de los contratos 15.076 con turno en la planilla 2027."
   }
 }

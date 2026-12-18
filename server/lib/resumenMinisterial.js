@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import * as XLSX from 'xlsx';
 import { normalizeText } from './hr.js';
-import { estandarDeUnidad } from './estandarTurno.js';
+import { estandarDeUnidad, produccionUrgenciaAnual, estandarEnfermeriaDeUnidad, esContratoEnfermeria } from './estandarTurno.js';
 
 // Resumen de programación en formato ministerial: una fila por profesional × proceso × especialidad
 // × actividad, con las horas semanales programadas y el cruce contra el contrato de RRHH (Dotación).
@@ -410,11 +410,56 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
         filas.set(`medicos|${persona}|T15076|${claveContrato(c)}|${a.proceso}|${normalizeText(a.actividad)}`, {
           hoja: 'medicos', persona, servicio: `Turno 15.076: ${c.unidadDescripcion}`, dispositivo: c.dispositivo || 'HOSPITAL', rut,
           nombre: c.nombreFuncionario, tipo: propias[0]?.tipo || 'Médico Cirujano', proceso: a.proceso, especialidad,
-          actividad: a.actividad, turno: true, contratoClave: claveContrato(c), minutos, minRend: 0, sumaRend: 0,
+          actividad: a.actividad, turno: true, contratoClave: claveContrato(c), minutos, minRend: 0, sumaRend: 0, porProduccion: !!a.porProduccion,
           requiereRend: 'NR', tipoAct: noClinica ? 'NC' : 'C',
         });
       });
       estandar15076.push(`${c.nombreFuncionario} — ${c.unidadDescripcion} (${c.numeroHoras} h, ${especialidad}${est.especialidad === '*' && !espAgenda ? ' — sin agenda Ley 19.664' : ''})`);
+    }
+  }
+
+  // Urgencia: rendimiento por categoría para que la proyección de la planilla (turno: horas/7 ×
+  // rendimiento × días disponibles) calce con la producción histórica de esa categoría.
+  const rendUrgencia = [];
+  const prodAnual = produccionUrgenciaAnual();
+  if (prodAnual) {
+    const minPorAct = new Map();
+    for (const f of filas.values()) if (f.porProduccion) minPorAct.set(f.actividad, (minPorAct.get(f.actividad) || 0) + f.minutos);
+    for (const [actividad, min] of minPorAct) {
+      const prod = prodAnual.porActividad.get(actividad) || 0;
+      const rend = min ? prod / ((min / 60) * (prodAnual.diasDisponibles / 7)) : 0;
+      for (const f of filas.values()) if (f.porProduccion && f.actividad === actividad) { f.minRend = f.minutos; f.sumaRend = rend * f.minutos; f.requiereRend = 'R'; }
+      rendUrgencia.push(`${actividad}: ${r2(rend)} por hora (${Math.round(prod).toLocaleString('es-CL')} atenciones/año en ${r1(min / 60)} h semanales)`);
+    }
+  }
+
+  // 1d. Enfermería: estándar por unidad de la Dotación para las enfermeras(os) sin programación en
+  // agendas, en proporción a las horas de cada contrato de la unidad.
+  const estandarEnf = [];
+  const conAgendaEnf = [];
+  const personasConFilas = new Set([...filas.values()].map((f) => f.persona));
+  for (const [rut, cs] of contratosPorRut) {
+    const enUnidad = cs.filter((c) => esContratoEnfermeria(c) && (c.numeroHoras || 0) > 0 && estandarEnfermeriaDeUnidad(c.unidadDescripcion));
+    if (!enUnidad.length) continue;
+    const persona = `rut:${rut}`;
+    if (personasConFilas.has(persona)) { conAgendaEnf.push(`${enUnidad[0].nombreFuncionario} (${enUnidad[0].unidadDescripcion})`); continue; }
+    for (const c of enUnidad) {
+      const est = estandarEnfermeriaDeUnidad(c.unidadDescripcion);
+      const totalMin = c.numeroHoras * 60;
+      let usados = 0;
+      est.actividades.forEach((a, n) => {
+        const minutos = n === est.actividades.length - 1 ? totalMin - usados : (Math.round((c.numeroHoras * 100 * a.horas) / est.total) / 100) * 60;
+        usados += minutos;
+        const cat = catalogoPorClave.get(`${a.proceso}|Enfermero(a)|No Aplica|${normalizeText(a.actividad)}`);
+        filas.set(`no_medicos|${persona}|ENF|${claveContrato(c)}|${normalizeText(a.actividad)}`, {
+          hoja: 'no_medicos', persona, servicio: `Estándar enfermería: ${c.unidadDescripcion}`, dispositivo: c.dispositivo || 'HOSPITAL', rut,
+          nombre: c.nombreFuncionario, tipo: 'Enfermero(a)', proceso: a.proceso, especialidad: 'No Aplica', actividad: cat?.activity || a.actividad,
+          turno: false, contratoClave: claveContrato(c), minutos, minRend: a.rendimiento ? minutos : 0, sumaRend: a.rendimiento ? a.rendimiento * minutos : 0,
+          requiereRend: a.rendimiento ? 'R' : (cat ? (cat.rawPerformanceFlag || (cat.hasPerformance ? 'R' : 'NR')) : 'NR'),
+          tipoAct: cat ? (cat.rawType || (cat.isClinical ? 'C' : 'NC')) : (/NO CLINICAS|^OANC/.test(normalizeText(a.actividad)) ? 'NC' : 'C'),
+        });
+      });
+      estandarEnf.push(`${c.nombreFuncionario} — ${c.unidadDescripcion} (${c.numeroHoras} h, perfil ${est.perfil})`);
     }
   }
 
@@ -577,6 +622,9 @@ export function construirResumenMinisterial({ agendas, contratos: contratosTodos
     ['Liberados de guardia (marca de RRHH): su contrato Ley 15.076 se trató como jornada diurna, no como turno', lista(new Set([...contratosPorRut.values()].flat().filter((c) => c.liberadoGuardia && /15\.?076/.test(c.ley || '')).map((c) => c.nombreFuncionario))).join('; ') || '—'],
     ['Turno Ley 15.076: estándar de la unidad (igual para todos los médicos de la unidad, en proporción a las horas del contrato; Obstetricia con la especialidad de su agenda Ley 19.664)', lista(estandar15076).join('; ') || '—'],
     ['Turno Ley 15.076 en urgencia (adultos, pediátrica y residencia de urgencia obstétrica): horas de atención (25,5 de 28 h) repartidas entre categorías según la producción histórica (REM A08, sección B)', (() => { const e = estandarDeUnidad('U. URGENCIA ADULTOS'); return e ? e.actividades.map((a) => `${a.actividad}: ${r2(a.horas)} h`).join('; ') + ' (por contrato de 28 h)' : '—'; })()],
+    ['Turno Ley 15.076 en urgencia: rendimiento calculado para que la producción proyectada (horas/7 × rendimiento × días disponibles) calce con la producción histórica REM A08', lista(rendUrgencia).join('; ') || '—'],
+    ['Enfermería: estándar de la unidad (sin programación en agendas; perfil de 44 h: 41,5 h de actividades + 2,5 h de colación como Otras Actividades No Clínicas, llevado a las horas de cada contrato)', lista(estandarEnf).join('; ') || '—'],
+    ['Enfermería en una unidad con estándar pero con programación propia en agendas: se dejó su agenda', lista(conAgendaEnf).join('; ') || '—'],
     ['Turno Ley 15.076 en una unidad sin estándar definido: no se programó', lista(sinEstandar15076).join('; ') || '—'],
     ['Con turno pero sin residencia médica (19.664 + 15.076 u honorarios de turno) ni cuarto turno Ley 18.834 en la Dotación (o sin RUT): no se ajustó', lista(turnoSinContrato).join('; ') || '—'],
     ['Con más de un contrato: programación repartida entre sus contratos (por correlativo, hasta completar las horas de cada uno)',lista(avisos.variosContratos).join('; ') || '—'],

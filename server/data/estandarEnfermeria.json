@@ -1,0 +1,182 @@
+{
+  "_nota": "Estándar de programación de enfermería por unidad de la Dotación (definido por la referente de programación, 18-12-2026). Cada perfil suma 41,5 h de actividades + 2,5 h de colación, que se programan como Otras Actividades No Clínicas (total 44 h), y se aplica en proporción a las horas de cada contrato de enfermera(o) de la unidad. Solo a quienes no tienen programación en agendas. Proceso Hospitalizado; nombres de actividad del catálogo de Enfermero(a).",
+  "perfiles": {
+    "CIRUGIA": [
+      {
+        "actividad": "Gestión de Casos",
+        "horas": 0.75
+      },
+      {
+        "actividad": "OANC  Registros clínicos",
+        "horas": 9
+      },
+      {
+        "actividad": "OANC Actividades administrativas",
+        "horas": 1.5
+      },
+      {
+        "actividad": "OANC Administración de personal",
+        "horas": 1
+      },
+      {
+        "actividad": "OANC Comité de apoyo a la gestión",
+        "horas": 2.25
+      },
+      {
+        "actividad": "Otras Actividades No Clínicas",
+        "horas": 4.5
+      },
+      {
+        "actividad": "Procedimientos Invasivos (apoyo Medicos)",
+        "horas": 2
+      },
+      {
+        "actividad": "Procedimientos Invasivos (Propios)",
+        "horas": 12
+      },
+      {
+        "actividad": "Procedimientos No Invasivos (apoyo Medicos)",
+        "horas": 1.5
+      },
+      {
+        "actividad": "Procedimientos No Invasivos (Propios)",
+        "horas": 3
+      },
+      {
+        "actividad": "Reunión Clínica",
+        "horas": 4
+      }
+    ],
+    "MEDICO_QUIRURGICO": [
+      {
+        "actividad": "Comité clínico",
+        "horas": 4
+      },
+      {
+        "actividad": "Contrareferencia",
+        "horas": 0.75
+      },
+      {
+        "actividad": "Educación Individual",
+        "horas": 3
+      },
+      {
+        "actividad": "Educación remota a usuario y/o cuidador",
+        "horas": 0.75,
+        "rendimiento": 1.3
+      },
+      {
+        "actividad": "Gestión de Casos",
+        "horas": 3
+      },
+      {
+        "actividad": "OANC  Registros clínicos",
+        "horas": 6
+      },
+      {
+        "actividad": "OANC Actividades administrativas",
+        "horas": 6
+      },
+      {
+        "actividad": "Otras Actividades Clínicas",
+        "horas": 3
+      },
+      {
+        "actividad": "Otras Actividades No Clínicas",
+        "horas": 3
+      },
+      {
+        "actividad": "Procedimientos Invasivos (apoyo Medicos)",
+        "horas": 3
+      },
+      {
+        "actividad": "Procedimientos Invasivos (Propios)",
+        "horas": 3
+      },
+      {
+        "actividad": "Procedimientos No Invasivos (apoyo Medicos)",
+        "horas": 1.5
+      },
+      {
+        "actividad": "Procedimientos No Invasivos (Propios)",
+        "horas": 4.5
+      }
+    ],
+    "CRITICOS": [
+      {
+        "actividad": "Comité clínico",
+        "horas": 4
+      },
+      {
+        "actividad": "Contrareferencia",
+        "horas": 0.75
+      },
+      {
+        "actividad": "Educación Individual",
+        "horas": 4
+      },
+      {
+        "actividad": "Educación remota a usuario y/o cuidador",
+        "horas": 0.75,
+        "rendimiento": 1.3
+      },
+      {
+        "actividad": "Gestión de camas",
+        "horas": 1
+      },
+      {
+        "actividad": "Gestión de Casos",
+        "horas": 1
+      },
+      {
+        "actividad": "OANC  Registros clínicos",
+        "horas": 3
+      },
+      {
+        "actividad": "OANC Actividades administrativas",
+        "horas": 3
+      },
+      {
+        "actividad": "Otras Actividades Clínicas",
+        "horas": 3
+      },
+      {
+        "actividad": "Procedimientos Invasivos (apoyo Medicos)",
+        "horas": 6
+      },
+      {
+        "actividad": "Procedimientos Invasivos (Propios)",
+        "horas": 6
+      },
+      {
+        "actividad": "Procedimientos No Invasivos (apoyo Medicos)",
+        "horas": 3
+      },
+      {
+        "actividad": "Procedimientos No Invasivos (Propios)",
+        "horas": 6
+      }
+    ]
+  },
+  "unidades": {
+    "SERV. CLIN. CIRUGIA": "CIRUGIA",
+    "SERV. CLIN. MEDICINA INT.": "MEDICO_QUIRURGICO",
+    "SERV. CLIN. MEDICINA INT. 1": "MEDICO_QUIRURGICO",
+    "SERV. CLIN. MEDICINA INT. 2": "MEDICO_QUIRURGICO",
+    "SERV. CLIN. PEDIATRIA": "MEDICO_QUIRURGICO",
+    "PENSIONADO": "MEDICO_QUIRURGICO",
+    "ESPECIALIDADES MEDICAS": "MEDICO_QUIRURGICO",
+    "U.PACIENTES CRITICOS ADULTOS": "CRITICOS",
+    "UPC NEONATAL": "CRITICOS",
+    "SERVICIO CLINICO NEONATOLOGIA": "CRITICOS",
+    "UTI PEDIATRICA": "CRITICOS",
+    "U. PACIENTES CRITICOS PEDIATR": "CRITICOS",
+    "HEMATOLOGIA INTENSIVA": "CRITICOS",
+    "UPC CORONARIA": "CRITICOS",
+    "UNIDAD CORONARIA": "CRITICOS"
+  },
+  "colacion": {
+    "actividad": "Otras Actividades No Clínicas",
+    "horas": 2.5
+  }
+}
